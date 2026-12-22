@@ -11,22 +11,24 @@ use crate::shared::utilities::letterbox_transform::LetterboxTransform;
 
 use crate::stacktrace;
 
+use crate::features::detector::domain::preprocess_spec::{PreprocessSpec, ResizeFilter, ResizeMode};
+
 use super::scratch::ScratchContext;
 
 thread_local! {
     static SCRATCH: RefCell<Option<ScratchContext>> = const { RefCell::new(None) };
 }
 
-fn with_scratch<F, R>(target_side: u32, f: F) -> R
+fn with_scratch<F, R>(target_side: u32, filter: ResizeFilter, f: F) -> R
 where
     F: FnOnce(&mut ScratchContext) -> R,
 {
     SCRATCH.with(|cell| {
         let mut borrow = cell.borrow_mut();
-        let ctx = borrow.get_or_insert_with(|| ScratchContext::new(target_side));
+        let ctx = borrow.get_or_insert_with(|| ScratchContext::new(target_side, filter));
 
-        if ctx.target_side != target_side {
-            *ctx = ScratchContext::new(target_side);
+        if ctx.target_side != target_side || ctx.filter != filter {
+            *ctx = ScratchContext::new(target_side, filter);
         }
 
         f(ctx)
@@ -36,11 +38,21 @@ where
 #[derive(Clone)]
 pub struct PreprocessingEngine {
     target_side: u32,
+    spec: PreprocessSpec,
+    /// Normalización por canal de la familia (solo la usa la salida f32).
+    lut: Arc<[[f32; 256]; 3]>,
 }
 
 impl PreprocessingEngine {
-    pub fn new(target_side: u32) -> Self {
-        Self { target_side }
+    pub fn new(target_side: u32, spec: PreprocessSpec) -> Self {
+        Self { target_side, spec, lut: Arc::new(spec.lut()) }
+    }
+
+    fn transform(&self, frame: &Frame) -> LetterboxTransform {
+        match self.spec.resize {
+            ResizeMode::Letterbox => LetterboxTransform::new((frame.width, frame.height), self.target_side),
+            ResizeMode::Stretch => LetterboxTransform::stretch(self.target_side),
+        }
     }
 
     pub fn process_batch(
@@ -91,13 +103,11 @@ impl PreprocessingEngine {
             .par_chunks_mut(elements_per_frame)
             .zip(frames.par_iter())
             .try_for_each(|(chunk, frame)| {
-                let letterbox = stacktrace!("create_letterbox", "preprocessing", {
-                    LetterboxTransform::new((frame.width, frame.height), self.target_side)
-                });
+                let letterbox = stacktrace!("create_letterbox", "preprocessing", self.transform(frame));
 
                 stacktrace!("thread_local_process", "preprocessing", {
-                    with_scratch(self.target_side, |ctx| {
-                        ctx.process_frame_nchw_f32(frame, &letterbox, chunk)
+                    with_scratch(self.target_side, self.spec.filter, |ctx| {
+                        ctx.process_frame_nchw_f32(frame, &letterbox, &self.lut, chunk)
                     })
                 })
             })?;
@@ -126,8 +136,8 @@ impl PreprocessingEngine {
             .par_chunks_mut(bytes_per_frame)
             .zip(frames.par_iter())
             .try_for_each(|(chunk, frame)| {
-                let letterbox = LetterboxTransform::new((frame.width, frame.height), self.target_side);
-                with_scratch(self.target_side, |ctx| {
+                let letterbox = self.transform(frame);
+                with_scratch(self.target_side, self.spec.filter, |ctx| {
                     ctx.process_frame_nhwc_u8(frame, &letterbox, chunk)
                 })
             })?;
@@ -152,8 +162,8 @@ impl PreprocessingEngine {
             .par_chunks_mut(bytes_per_frame)
             .zip(frames.par_iter())
             .try_for_each(|(chunk, frame)| {
-                let letterbox = LetterboxTransform::new((frame.width, frame.height), self.target_side);
-                with_scratch(self.target_side, |ctx| {
+                let letterbox = self.transform(frame);
+                with_scratch(self.target_side, self.spec.filter, |ctx| {
                     ctx.process_frame_nchw_u8(frame, &letterbox, chunk)
                 })
             })?;
@@ -178,8 +188,8 @@ impl PreprocessingEngine {
             .par_chunks_mut(bytes_per_frame)
             .zip(frames.par_iter())
             .try_for_each(|(chunk, frame)| {
-                let letterbox = LetterboxTransform::new((frame.width, frame.height), self.target_side);
-                with_scratch(self.target_side, |ctx| {
+                let letterbox = self.transform(frame);
+                with_scratch(self.target_side, self.spec.filter, |ctx| {
                     ctx.process_frame_nchw_i8(frame, &letterbox, chunk)
                 })
             })?;
@@ -205,8 +215,8 @@ impl PreprocessingEngine {
             .par_chunks_mut(bytes_per_frame)
             .zip(frames.par_iter())
             .try_for_each(|(chunk, frame)| {
-                let letterbox = LetterboxTransform::new((frame.width, frame.height), self.target_side);
-                with_scratch(self.target_side, |ctx| {
+                let letterbox = self.transform(frame);
+                with_scratch(self.target_side, self.spec.filter, |ctx| {
                     ctx.process_frame_nhwc_i8(frame, &letterbox, chunk)
                 })
             })?;
@@ -268,7 +278,7 @@ mod tests {
 
     #[test]
     fn engine_processes_single_frame_f32_nchw() {
-        let engine = PreprocessingEngine::new(640);
+        let engine = PreprocessingEngine::new(640, PreprocessSpec::YOLO);
         let frame = create_test_frame(1920, 1080, (128, 64, 32));
 
         let spec = TensorSpec::new(
@@ -285,7 +295,7 @@ mod tests {
 
     #[test]
     fn engine_processes_batch_u8_nhwc() {
-        let engine = PreprocessingEngine::new(320);
+        let engine = PreprocessingEngine::new(320, PreprocessSpec::YOLO);
         let frames: Vec<Arc<Frame>> = (0..4)
             .map(|i| create_test_frame(640, 480, (i * 50, i * 30, i * 20)))
             .collect();
@@ -304,7 +314,7 @@ mod tests {
 
     #[test]
     fn engine_rejects_empty_batch() {
-        let engine = PreprocessingEngine::new(640);
+        let engine = PreprocessingEngine::new(640, PreprocessSpec::YOLO);
         let spec = TensorSpec::new(
             vec![1, 3, 640, 640],
             TensorDType::F32,
@@ -317,7 +327,7 @@ mod tests {
 
     #[test]
     fn engine_handles_different_frame_sizes() {
-        let engine = PreprocessingEngine::new(640);
+        let engine = PreprocessingEngine::new(640, PreprocessSpec::YOLO);
 
         let frames = vec![
             create_test_frame(1920, 1080, (255, 0, 0)),

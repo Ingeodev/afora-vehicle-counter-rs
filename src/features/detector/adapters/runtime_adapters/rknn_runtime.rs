@@ -98,7 +98,15 @@ impl RknnRuntime {
 }
 
 impl InferenceRuntime for RknnRuntime {
-    fn run(&mut self, input: &TensorInput) -> Result<TensorOutput, AforaError> {
+    fn run(&mut self, input: &TensorInput, extra: &[(&'static str, TensorInput)]) -> Result<TensorOutput, AforaError> {
+        // shortcut: RKNN solo admite modelos de una entrada (YOLO, PicoDet); PP-YOLOE+ con
+        // `scale_factor` necesita llevar las entradas extra al contexto RKNN.
+        if !extra.is_empty() {
+            return Err(AforaError::InferenceError(format!(
+                "RKNN admite una sola entrada y el modelo pide además {}",
+                extra.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
+            )));
+        }
         debug_assert_eq!(
             &input.spec, &self.input_spec,
             "el preprocessor RKNN debe entregar bytes ya en el dtype/quant declarado por self.input_spec"

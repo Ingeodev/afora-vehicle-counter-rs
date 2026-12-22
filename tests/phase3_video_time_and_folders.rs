@@ -3,7 +3,7 @@
 //! - una carpeta con un video corrupto termina con los demás procesados.
 //!
 //! Necesitan `ffmpeg` y `ffprobe` en el PATH para generar los videos; la segunda, además,
-//! el modelo `assets/models/yolo11s_dyn.onnx`. Si falta algo, la prueba se omite con aviso.
+//! el modelo de la familia compilada (tests/common). Si falta algo, la prueba se omite con aviso.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,7 +14,8 @@ use afora_vc::features::job::domain::job_report::VideoStatus;
 use afora_vc::features::media_source::adapters::video_source::VideoSource;
 use afora_vc::shared::utilities::video_probe::{probe_video, ts_to_us};
 
-const MODEL: &str = "assets/models/yolo11s_dyn.onnx";
+mod common;
+use common::{INPUT_SIZE, MODEL};
 
 fn work_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("afora_vc_it_{}_{tag}", std::process::id()));
@@ -124,6 +125,7 @@ fn folder_job(tag: &str, on_error: &str) -> Option<(PathBuf, afora_vc::features:
         format!("input.path={}", input.display()),
         format!("output.dir={}", out.display()),
         format!("detection.model={MODEL}"),
+        format!("detection.input_size={INPUT_SIZE}"),
         "detection.batch_size=2".to_string(),
         "output.video.enabled=true".to_string(),
         format!("on_error={on_error}"),

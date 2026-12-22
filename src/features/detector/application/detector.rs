@@ -7,7 +7,7 @@ use crate::features::detector::domain::detection::Detection;
 use crate::features::detector::ports::inference_runtime::{InferenceRuntime, InferenceRuntimeConfig};
 use crate::features::detector::ports::postprocessor::{Postprocessor, PostprocessorConfig};
 use crate::features::detector::ports::preprocessor::{Preprocessor, PreprocessorConfig};
-use crate::features::detector::ports::tensor_base::TensorSpec;
+use crate::features::detector::ports::model_family::ModelFamily;
 use crate::shared::domain::frame::Frame;
 use crate::stacktrace;
 
@@ -17,6 +17,7 @@ pub struct Detector {
     postprocessor: PostprocessorImpl,
     /// Ids de clase que se conservan; `None` conserva todas.
     kept_classes: Option<Vec<u32>>,
+    input_side: u32,
 }
 
 impl Detector {
@@ -57,8 +58,10 @@ impl Detector {
         let preprocessor = PreprocessorImpl::create(PreprocessorConfig {
             target_spec: Arc::new(preprocess_tensor_spec),
             fallback: preprocessor_config.fallback,
+            family: PostprocessorImpl::preprocess_spec(),
         });
 
+        let input_side = postprocessor_config.input_side;
         let postprocessor = PostprocessorImpl::create(postprocessor_config);
 
         Ok(Self {
@@ -66,6 +69,7 @@ impl Detector {
             runtime,
             postprocessor,
             kept_classes: None,
+            input_side,
         })
     }
 
@@ -85,12 +89,13 @@ impl Detector {
 
         let real_len = pad_batch(&mut frames, self.runtime.input_spec().shape[0]);
 
-        let input = stacktrace!("detection_preprocessing", "detect",
+        let image = stacktrace!("detection_preprocessing", "detect",
             self.preprocessor.preprocess(frames.clone())
         )?;
+        let extra = PostprocessorImpl::extra_inputs(&frames, self.input_side);
 
         let output = stacktrace!("detection_inference", "detect",
-            self.runtime.run(&input)
+            self.runtime.run(&image, &extra)
         )?;
 
         let mut detections = stacktrace!("detection_postprocessing", "detect",

@@ -1,7 +1,7 @@
 //! Prueba de cierre de la fase 4 del PLAN: un video real produce un `.aftrk` que el lector
 //! del crate `aftrk` abre y verifica (invariantes, clases filtradas, estados completados).
 //!
-//! Necesita el modelo `assets/models/yolo11s_dyn.onnx` y el clip de prueba; si faltan, se omite.
+//! Necesita el modelo de la familia compilada (tests/common) y el clip de prueba; si faltan, se omite.
 #![cfg(feature = "aftrk")]
 
 use std::path::Path;
@@ -10,7 +10,8 @@ use afora_vc::features::job::application::job_config_loader::{load_job_config, p
 use afora_vc::features::job::application::job_runner::JobRunner;
 use afora_vc::features::job::domain::job_report::VideoStatus;
 
-const MODEL: &str = "assets/models/yolo11s_dyn.onnx";
+mod common;
+use common::{INPUT_SIZE, MODEL};
 const CLIP: &str = "assets/videos/clip_5m00_6s.mp4";
 
 #[test]
@@ -26,6 +27,7 @@ fn job_writes_a_valid_aftrk() {
         format!("input.path={CLIP}"),
         format!("output.dir={}", dir.display()),
         format!("detection.model={MODEL}"),
+        format!("detection.input_size={INPUT_SIZE}"),
         "detection.batch_size=8".to_string(),
         "detection.classes=[car, bus, truck]".to_string(),
         // Corto a propósito: el clip dura 6 s, así hay varios guardados parciales.

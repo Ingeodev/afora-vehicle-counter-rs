@@ -8,27 +8,17 @@ use crate::features::detector::ports::tensor_output::TensorOutput;
 /// Responsabilidad única: cargar el modelo serializado y ejecutar tensores.
 /// NO sabe qué arquitectura de modelo es, ni interpreta la salida semánticamente.
 pub trait InferenceRuntime: Send + Sync {
-    /// Ejecuta inferencia sobre un tensor ya preprocesado por el ModelPipeline.
-    fn run(&mut self, input: &TensorInput) -> Result<TensorOutput, AforaError>;
+    /// Ejecuta inferencia con la imagen y las entradas extra de la familia, por nombre
+    /// (p. ej. `scale_factor`). Devuelve todas las salidas, en el orden del modelo.
+    fn run(&mut self, image: &TensorInput, extra: &[(&'static str, TensorInput)]) -> Result<TensorOutput, AforaError>;
 
-    /// Spec real de entrada tal como quedó fijado al cargar el modelo.
+    /// Spec real de la entrada de imagen tal como quedó fijado al cargar el modelo.
     fn input_spec(&self) -> &TensorSpec;
 
     /// Spec real de salida tal como quedó fijado al cargar el modelo.
     fn output_spec(&self) -> &TensorSpec;
 
     fn runtime_name(&self) -> &'static str;
-
-    /// Warmup opcional — corre N inferencias dummy para estabilizar latencia.
-    /// Default no-op; cada runtime puede hacer override si lo necesita
-    /// (relevante en RKNN/TensorRT donde el primer forward suele ser más lento).
-    fn warmup(&mut self, iterations: u32) -> Result<(), AforaError> {
-        let dummy = TensorInput::zeros(self.input_spec());
-        for _ in 0..iterations {
-            self.run(&dummy)?;
-        }
-        Ok(())
-    }
 }
 
 pub struct InferenceRuntimeConfig {

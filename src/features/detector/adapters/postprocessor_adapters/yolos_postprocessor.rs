@@ -1,6 +1,8 @@
 use crate::core::afora_error::AforaError;
 use crate::features::detector::application::helpers::{bytes_to_f32, non_max_suppression};
 use crate::features::detector::domain::detection::{BoundingBox, Detection};
+use crate::features::detector::domain::preprocess_spec::PreprocessSpec;
+use crate::features::detector::ports::model_family::ModelFamily;
 use crate::features::detector::ports::postprocessor::{Postprocessor, PostprocessorConfig};
 use crate::features::detector::ports::tensor_output::TensorOutput;
 use crate::shared::utilities::letterbox_transform::LetterboxTransform;
@@ -9,7 +11,6 @@ pub struct YolosPostprocessor {
     input_side: u32,
     conf_threshold: f32,
     nms_iou_threshold: f32,
-    batch_size: u32,
 }
 
 impl YolosPostprocessor {
@@ -43,6 +44,12 @@ impl YolosPostprocessor {
     }
 }
 
+impl ModelFamily for YolosPostprocessor {
+    fn preprocess_spec() -> PreprocessSpec {
+        PreprocessSpec::YOLO
+    }
+}
+
 impl Postprocessor for YolosPostprocessor {
 
     fn create(cfg: PostprocessorConfig) -> Self {
@@ -50,7 +57,6 @@ impl Postprocessor for YolosPostprocessor {
             input_side: cfg.input_side,
             conf_threshold: cfg.conf_threshold,
             nms_iou_threshold: cfg.nms_iou_threshold,
-            batch_size: cfg.batch_size,
         }
     }
     fn postprocess(&self, output: TensorOutput, original_size: (u32, u32)) -> Result<Vec<Vec<Detection>>, AforaError> {

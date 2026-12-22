@@ -1,6 +1,6 @@
 # Corrida de prueba: yolo11s_cuda
 # Ejecutar desde la raíz de afora_vc, compilando con las features indicadas:
-#   cargo run --release --no-default-features --features "cuda,yolo11" -- run --config bench/configs/yolo11s_cuda.yaml
+#   cargo run --release --no-default-features --features "cuda,yolo11,aftrk" -- run --config bench/configs/yolo11s_cuda.yaml
 version: 1
 
 input:

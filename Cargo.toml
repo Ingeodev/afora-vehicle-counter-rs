@@ -18,6 +18,7 @@ rk3588 = [
 ]
 
 ppyoloe = []
+picodet = []
 yolo11 = []
 rtdetr = []
 rfdetr = []

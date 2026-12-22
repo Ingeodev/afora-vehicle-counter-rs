@@ -33,7 +33,7 @@ impl Preprocessor for CPUPreprocessor {
         Self {
             fallback: config.fallback,
             tensor_spec: config.target_spec,
-            engine: PreprocessingEngine::new(target_side),
+            engine: PreprocessingEngine::new(target_side, config.family),
         }
     }
 

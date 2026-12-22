@@ -8,7 +8,6 @@ pub static NORM_F32_LUT: [f32; 256] = {
     lut
 };
 
-pub const PAD_F32: f32 = 114.0 / 255.0;
 pub const PAD_U8: u8 = 114;
 pub const PAD_I8: i8 = (114i16 - 128) as i8;
 
@@ -20,7 +19,6 @@ mod tests {
     fn lut_boundaries() {
         assert!((NORM_F32_LUT[0] - 0.0).abs() < f32::EPSILON);
         assert!((NORM_F32_LUT[255] - 1.0).abs() < f32::EPSILON);
-        assert!((NORM_F32_LUT[114] - PAD_F32).abs() < 0.001);
     }
 
     #[test]

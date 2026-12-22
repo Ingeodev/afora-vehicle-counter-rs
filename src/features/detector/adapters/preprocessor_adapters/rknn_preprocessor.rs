@@ -136,6 +136,7 @@ impl Preprocessor for RknnPreprocessor {
         let cpu_preprocessor = CPUPreprocessor::create(PreprocessorConfig {
             fallback: PreprocessFallbackPolicy::Error("Error de CPU al preprocesar el frame".to_string()),
             target_spec: config.target_spec.clone(),
+            family: config.family,
         });
         Self {
             fallback: config.fallback,

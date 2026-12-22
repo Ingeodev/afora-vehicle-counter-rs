@@ -37,6 +37,20 @@ impl LetterboxTransform {
         }
     }
 
+    /// Estirado al cuadrado del tensor, sin conservar proporción ni relleno
+    /// (PaddleDetection con `keep_ratio: false`). `scale` no aplica: las cajas las
+    /// devuelve a coordenadas originales el postprocesador de la familia.
+    pub fn stretch(target_side: u32) -> Self {
+        Self {
+            scale: 1.0,
+            pad_x: 0.0,
+            pad_y: 0.0,
+            new_width: target_side,
+            new_height: target_side,
+            target_side,
+        }
+    }
+
     /// Redimensiona `rgb_data` (HWC u8, RGB) con SIMD y escribe el resultado
     /// directamente en `out` (CHW f32 normalizado [0,1]), aplicando el
     /// padding en el mismo paso. `out` debe tener tamaño exacto
