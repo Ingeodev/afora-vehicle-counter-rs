@@ -1,0 +1,8 @@
+# Resultados generados por las corridas de prueba
+output/*
+!output/.gitkeep
+profiling/runs/*
+!profiling/runs/.gitkeep
+
+# El .gitignore raíz ignora *.csv; el histórico sí se versiona
+!profiling/history.csv

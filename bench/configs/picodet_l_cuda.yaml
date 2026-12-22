@@ -1,0 +1,43 @@
+# Corrida de prueba: picodet_l_cuda
+# Ejecutar desde la raíz de afora_vc, compilando con las features indicadas:
+#   cargo run --release --no-default-features --features "cuda,picodet" -- run bench/configs/picodet_l_cuda.yaml
+version: 1
+
+input:
+  path: ./assets/videos/clip_5m00_6s.mp4   # 6 s, 2560x1440, HEVC, 15 fps, 90 frames
+
+output:
+  dir: ./bench/output/picodet_l_cuda
+  grouping: per_video
+  overwrite: true
+  video:
+    enabled: true
+  partial:
+    every_video_s: 2          # corto a propósito: así la prueba ejerce el guardado parcial
+    max_points: 200000
+
+detection:
+  model: ./assets/models/picodet_l_320/picodet_l_320_coco_lcnet.onnx
+  family: picodet
+  runtime: { kind: onnx, device: cuda, device_id: 0, threads: 4 }
+  batch_size: 16
+  input_size: 320
+  conf_threshold: 0.25
+  nms_iou: 0.45
+  classes: [car, bus, truck, motorcycle, bicycle]
+
+tracking:
+  algorithm: fast_tracker
+  params: { track_thresh: 0.6, match_thresh: 0.7, track_buffer: 30 }
+
+pipeline:
+  mode: sequential
+  channel_capacity: 32
+
+profiling:
+  enabled: true
+  description: "picodet_l_cuda base"
+  output_dir: ./bench/profiling   # runs/<fecha>_<config>/ y history.csv
+  start_frame: 0
+
+on_error: stop

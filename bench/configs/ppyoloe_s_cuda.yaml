@@ -1,0 +1,43 @@
+# Corrida de prueba: ppyoloe_s_cuda
+# Ejecutar desde la raíz de afora_vc, compilando con las features indicadas:
+#   cargo run --release --no-default-features --features "cuda,ppyoloe" -- run bench/configs/ppyoloe_s_cuda.yaml
+version: 1
+
+input:
+  path: ./assets/videos/clip_5m00_6s.mp4   # 6 s, 2560x1440, HEVC, 15 fps, 90 frames
+
+output:
+  dir: ./bench/output/ppyoloe_s_cuda
+  grouping: per_video
+  overwrite: true
+  video:
+    enabled: true
+  partial:
+    every_video_s: 2          # corto a propósito: así la prueba ejerce el guardado parcial
+    max_points: 200000
+
+detection:
+  model: ./assets/models/ppyoloe_plus_s/ppyoloe_plus_crn_s_80e_coco.onnx
+  family: ppyoloe
+  runtime: { kind: onnx, device: cuda, device_id: 0, threads: 4 }
+  batch_size: 16
+  input_size: 640
+  conf_threshold: 0.25
+  nms_iou: 0.45
+  classes: [car, bus, truck, motorcycle, bicycle]
+
+tracking:
+  algorithm: fast_tracker
+  params: { track_thresh: 0.6, match_thresh: 0.7, track_buffer: 30 }
+
+pipeline:
+  mode: sequential
+  channel_capacity: 32
+
+profiling:
+  enabled: true
+  description: "ppyoloe_s_cuda base"
+  output_dir: ./bench/profiling   # runs/<fecha>_<config>/ y history.csv
+  start_frame: 0
+
+on_error: stop

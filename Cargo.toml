@@ -4,9 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = ["rk3588", "yolo11"]
+default = ["cuda", "yolo11"]
 
-cuda = []
+cuda = ["dep:ort"]
 rk3588 = [
     "dep:rga",
     "dep:rknpu2"
@@ -18,7 +18,7 @@ rtdetr = []
 rfdetr = []
 
 [dependencies]
-ort = { version = "=2.0.0-rc.10", features = ["cuda"] }
+ort = { version = "=2.0.0-rc.10", features = ["cuda"], optional = true }
 image = "=0.25.10"
 imageproc = "0.27.0"
 trackforge = "0.3.0"
@@ -28,5 +28,5 @@ flume = "0.12.0"
 indicatif = "0.18.6"
 fast_image_resize = "6"
 rayon = "1"
-rga = { path = "../rga-rs/rga", optional = true }
+rga = { git = "https://github.com/Ingeodev/rga-rs", optional = true }
 rknpu2 = { version = "0.0.9", features = ["rk3576"], optional = true }
