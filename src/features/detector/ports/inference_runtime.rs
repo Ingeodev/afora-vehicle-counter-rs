@@ -41,7 +41,8 @@ pub struct InferenceRuntimeConfig {
 #[derive(Debug, Clone, Default)]
 pub struct RuntimeOptions {
     pub cpu: CpuOptions,
-    pub cuda: CudaOptions,
+    /// `Some` para ejecutar en CUDA; `None` para CPU.
+    pub cuda: Option<CudaOptions>,
 }
 
 #[derive(Debug, Clone)]
@@ -56,7 +57,7 @@ impl Default for CpuOptions {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct CudaOptions {
     pub device_id: i32,
     /// Si CUDA no carga: `false` (por defecto) falla al cargar; `true` sigue en CPU.

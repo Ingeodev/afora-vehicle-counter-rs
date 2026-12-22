@@ -25,6 +25,8 @@ pub enum AforaError {
     RuntimeNotCompiled(&'static str),
     
     MediaError(String),
+    /// Configuración del job inválida: todos los problemas encontrados, juntos.
+    InvalidConfig(Vec<String>),
     InvalidArgument(String),
     ConfigurationError(String)
 }
@@ -52,6 +54,13 @@ impl fmt::Display for AforaError {
             }
             AforaError::MediaError(msg) => write!(f, "Error al cargar la el recurso multimedia {msg}"),
             AforaError::InvalidArgument(msg) => write!(f, "{msg}"),
+            AforaError::InvalidConfig(errors) => {
+                write!(f, "configuración inválida:")?;
+                for e in errors {
+                    write!(f, "\n  - {e}")?;
+                }
+                Ok(())
+            }
             AforaError::ConfigurationError(msg) => write!(f, "Error al definir el flujo de procesamiento: {msg}"),
         }
     }

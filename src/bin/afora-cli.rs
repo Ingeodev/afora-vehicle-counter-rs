@@ -1,186 +1,110 @@
 use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Args, Parser, Subcommand};
+use serde_json::Value;
+
 use afora_vc::core::afora_error::AforaError;
-use afora_vc::features::detector::domain::preprocess_fallback::PreprocessFallbackPolicy;
-use afora_vc::features::detector::ports::inference_runtime::{CpuOptions, InferenceRuntimeConfig, RuntimeOptions};
-use afora_vc::features::detector::ports::postprocessor::PostprocessorConfig;
-use afora_vc::features::detector::ports::preprocessor::PreprocessorConfig;
-use afora_vc::features::media_source::media_source_factory::MediaSourceChoice;
-use afora_vc::features::pipeline::domain::pipeline_config::ExecutionMode;
-use afora_vc::features::pipeline::pipeline_builder::PipelineBuilder;
-use afora_vc::features::tracker::tracker_factory::TrackerChoice;
-use afora_vc::features::tracking_suscribers::tracking_subscriber_factory::TrackerSubscriberChoice;
-use afora_vc::shared::utilities::get_video_props::get_video_properties;
+use afora_vc::features::job::application::job_config_loader::{
+    ConfigOverride, load_job_config, parse_override,
+};
+use afora_vc::features::job::application::job_config_validation::validate_job_config;
+use afora_vc::features::job::application::job_runner::run_job;
+use afora_vc::features::job::domain::job_config::JobConfig;
 
-// shortcut: argumentos a mano; la fase 2 del PLAN los reemplaza por JobConfig + clap.
-fn main() -> Result<(), AforaError> {
-
-    let args = CliArgs::parse()?;
-
-    afora_vc::shared::debug::set_debug(args.debug);
-    if args.debug {
-        afora_vc::shared::stacktrace::init(args.debug_tags.as_deref());
-    }
-
-    let mut pipeline_builder = PipelineBuilder::new();
-
-    let video_props = get_video_properties(args.source.clone())
-        .map_err(|e| {
-            AforaError::MediaError(String::from("El video parece encontrarse corrupto"))
-        })?;
-
-    let mut pipeline =pipeline_builder
-        .set_execution_mode(ExecutionMode::Sequential)
-        .set_media_source(MediaSourceChoice::Video {
-            path: args.source.clone(),
-            max_frames: args.max_frames,
-        })?
-        .set_runtime(InferenceRuntimeConfig {
-            model_path: args.model_path.clone(),
-            options: RuntimeOptions {
-                cpu: CpuOptions { num_threads: args.threads },
-                ..Default::default()
-            },
-        })
-        .set_preprocessor_config(PreprocessorConfig::new(
-            PreprocessFallbackPolicy::Error("Error en preprocesamiento".to_string()),
-        ))
-        .set_postprocessor_config(PostprocessorConfig {
-            input_side: 640,
-            batch_size: args.batch_size,
-            #[cfg(feature = "yolo11")]
-            conf_threshold: 0.5,
-            #[cfg(feature = "yolo11")]
-            nms_iou_threshold: 0.45,
-        })
-        .set_tracker_config(TrackerChoice::OcSort {
-           max_age: 30,
-           min_hits: 1,
-           iou_threshold: 0.3,
-           delta_t: 3,
-           inertia: 0.2
-        })?
-        .add_subscriber(TrackerSubscriberChoice::Logger)
-        .add_subscriber(TrackerSubscriberChoice::VideoWriter {
-            output_path: args.video_output_path,
-            width: video_props.width,
-            height: video_props.height,
-            fps: video_props.fps,
-            crf: 23,
-        })
-        .build()?;
-
-    let result = pipeline.run();
-    if args.debug {
-        let _ = afora_vc::shared::stacktrace::flush_csv("stacktrace.csv");
-    }
-    // Error legible y código de salida distinto de cero (Debug de AforaError usa Display abajo).
-    result.map_err(|err| {
-        eprintln!("Error: {err}");
-        err
-    })
+/// Aforador: detección y tracking de vehículos sobre video.
+#[derive(Parser)]
+#[command(name = "afora-cli", version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
 }
 
-
-struct CliArgs {
-    pub source: PathBuf,
-    pub model_path: PathBuf,
-    pub max_frames: Option<i32>,
-    pub video_output_path: PathBuf,
-    pub debug: bool,
-    pub debug_tags: Option<String>,
-    batch_size: u32,
-    threads: usize,
+#[derive(Subcommand)]
+enum Command {
+    /// Procesa según la configuración.
+    Run(JobArgs),
+    /// Valida la configuración sin procesar y muestra la configuración final combinada.
+    Validate(JobArgs),
 }
 
-impl CliArgs {
-    fn parse() -> Result<Self, AforaError> {
+/// Precedencia: valores por defecto, luego --config, luego los atajos y por último --set.
+#[derive(Args)]
+struct JobArgs {
+    /// Archivo de configuración (YAML, o JSON si termina en .json).
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Atajo de input.path.
+    #[arg(long)]
+    input: Option<PathBuf>,
+    /// Atajo de output.dir.
+    #[arg(long)]
+    output: Option<PathBuf>,
+    /// Atajo de detection.model.
+    #[arg(long)]
+    model: Option<PathBuf>,
+    /// Atajo de tracking.algorithm.
+    #[arg(long)]
+    tracker: Option<String>,
+    /// Atajo de output.video.enabled=true.
+    #[arg(long)]
+    video: bool,
+    /// Atajo de profiling.enabled=true.
+    #[arg(long)]
+    profile: bool,
+    /// Atajo de profiling.description.
+    #[arg(long)]
+    profile_desc: Option<String>,
+    /// Cambio puntual, por ejemplo --set detection.batch_size=8. Se puede repetir.
+    #[arg(long = "set", value_name = "CLAVE=VALOR")]
+    sets: Vec<String>,
+}
 
-        let mut source = None;
-        let mut model = None;
-        let mut video_output_path = None;
-        let mut max_frames: Option<i32> = None;
-        let mut batch_size: u32 = 1;
-        let mut threads: usize = CpuOptions::default().num_threads;
-        let mut debug = false;
-        let mut debug_tags: Option<String> = None;
+impl JobArgs {
+    fn load(&self) -> Result<JobConfig, AforaError> {
+        let path = |p: &PathBuf| Value::from(p.to_string_lossy().into_owned());
+        // Los atajos se insertan como texto sin interpretar, para que una ruta como "123" no
+        // se lea como número; --set sí interpreta su valor como YAML.
+        let shortcuts: [(&str, Option<Value>); 7] = [
+            ("input.path", self.input.as_ref().map(path)),
+            ("output.dir", self.output.as_ref().map(path)),
+            ("detection.model", self.model.as_ref().map(path)),
+            ("tracking.algorithm", self.tracker.clone().map(Value::from)),
+            ("output.video.enabled", self.video.then_some(Value::from(true))),
+            ("profiling.enabled", self.profile.then_some(Value::from(true))),
+            ("profiling.description", self.profile_desc.clone().map(Value::from)),
+        ];
 
-        let mut args = std::env::args().skip(1).peekable();
-
-        while let Some(arg) = args.next() {
-
-            match arg.as_str() {
-
-                "--source" => {
-                    source = args.next();
-                }
-
-                "--model" => {
-                    model = args.next();
-                }
-
-                "--max_frames" => {
-                    max_frames = args
-                        .next()
-                        .and_then(|s| s.parse().ok());
-                }
-
-                "--video_output_path" => {
-                    video_output_path = args.next();
-                }
-
-                "--batch_size" => {
-                    if let Some(arg) = args.next() {
-                        if let Ok(num) = arg.parse() {
-                            batch_size = num;
-                        }
-                    }
-                }
-
-                "--threads" => {
-                    if let Some(num) = args.next().and_then(|s| s.parse().ok()) {
-                        threads = num;
-                    }
-                }
-
-                "--debug" => {
-                    debug = true;
-                    if let Some(next) = args.peek() {
-                        if !next.starts_with("--") {
-                            debug_tags = args.next();
-                        }
-                    }
-                }
-
-                _ => {}
-            }
+        let mut overrides: Vec<ConfigOverride> = shortcuts
+            .into_iter()
+            .filter_map(|(key, value)| value.map(|v| (key.to_string(), v)))
+            .collect();
+        for raw in &self.sets {
+            overrides.push(parse_override(raw)?);
         }
 
-        Ok(Self {
-            source: source.ok_or_else(|| {
-                AforaError::InvalidArgument(
-                    "missing --source".into()
-                )
-            })?.parse().unwrap(),
+        load_job_config(self.config.as_deref(), &overrides)
+    }
+}
 
-            model_path: model.ok_or_else(|| {
-                AforaError::InvalidArgument(
-                    "missing --model".into()
-                )
-            })?.parse().unwrap(),
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let result = match &cli.command {
+        Command::Run(args) => args.load().and_then(|cfg| run_job(&cfg)),
+        Command::Validate(args) => args.load().and_then(|cfg| {
+            validate_job_config(&cfg)?;
+            let yaml = serde_yaml::to_string(&cfg)
+                .map_err(|e| AforaError::ConfigurationError(e.to_string()))?;
+            println!("# Configuración válida\n{yaml}");
+            Ok(())
+        }),
+    };
 
-            video_output_path: video_output_path.ok_or_else(|| {
-                AforaError::InvalidArgument(
-                    "missing --video_output_path".into()
-                )
-            })?.parse().unwrap(),
-
-            debug,
-            debug_tags,
-
-            batch_size,
-            threads,
-
-            max_frames,
-        })
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            ExitCode::FAILURE
+        }
     }
 }

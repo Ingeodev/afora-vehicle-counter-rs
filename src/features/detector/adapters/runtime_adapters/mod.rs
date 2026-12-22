@@ -9,3 +9,11 @@ pub use onnx_runtime::OnnxRuntime as RuntimeImpl;
 
 #[cfg(feature = "rk3588")]
 pub use rknn_runtime::RknnRuntime as RuntimeImpl;
+
+/// Backend compilado, para validar la configuración contra el binario.
+#[cfg(feature = "cuda")]
+pub const COMPILED_BACKEND: &str = "cuda";
+#[cfg(all(feature = "onnx", not(feature = "cuda")))]
+pub const COMPILED_BACKEND: &str = "onnx";
+#[cfg(feature = "rk3588")]
+pub const COMPILED_BACKEND: &str = "rk3588";

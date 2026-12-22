@@ -26,7 +26,7 @@ impl OnnxRuntime {
 
         let session = Session::builder()
             .map_err(|e| AforaError::RuntimeLoadError(e.to_string()))?
-            .with_execution_providers(Self::execution_providers(&config.options))
+            .with_execution_providers(Self::execution_providers(&config.options)?)
             .map_err(|e| AforaError::RuntimeLoadError(e.to_string()))?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| AforaError::RuntimeLoadError(e.to_string()))?
@@ -48,8 +48,8 @@ impl OnnxRuntime {
 
         let input_spec = Self::tensor_spec_from_ort_type(&input_meta.input_type)?;
         let output_spec = Self::tensor_spec_from_ort_type(&output_meta.output_type)?;
-        let input_name = String::from(input_meta.name.clone());
-        let output_name = String::from(output_meta.name.clone());
+        let input_name = input_meta.name.clone();
+        let output_name = output_meta.name.clone();
 
         Ok(Self {
             session,
@@ -60,24 +60,29 @@ impl OnnxRuntime {
         })
     }
 
-    /// Proveedores en orden de prioridad. Con `cuda`, CUDA va primero y, salvo que la
+    /// Proveedores en orden de prioridad. Si se pide CUDA, va primero y, salvo que la
     /// configuración permita el respaldo, falla al cargar si no está disponible en vez de
     /// pasar a CPU sin avisar.
-    fn execution_providers(options: &RuntimeOptions) -> Vec<ExecutionProviderDispatch> {
+    fn execution_providers(options: &RuntimeOptions) -> Result<Vec<ExecutionProviderDispatch>, AforaError> {
         let mut providers = Vec::with_capacity(2);
 
-        #[cfg(feature = "cuda")]
-        {
-            let cuda = ort::execution_providers::CUDAExecutionProvider::default()
-                .with_device_id(options.cuda.device_id)
-                .build();
-            providers.push(if options.cuda.allow_cpu_fallback { cuda } else { cuda.error_on_failure() });
+        if let Some(cuda) = &options.cuda {
+            #[cfg(feature = "cuda")]
+            {
+                let provider = ort::execution_providers::CUDAExecutionProvider::default()
+                    .with_device_id(cuda.device_id)
+                    .build();
+                providers.push(if cuda.allow_cpu_fallback { provider } else { provider.error_on_failure() });
+            }
+            #[cfg(not(feature = "cuda"))]
+            {
+                let _ = cuda;
+                return Err(AforaError::RuntimeNotCompiled("cuda"));
+            }
         }
-        #[cfg(not(feature = "cuda"))]
-        let _ = options;
 
         providers.push(CPUExecutionProvider::default().build());
-        providers
+        Ok(providers)
     }
 
     /// Convierte el tipo de valor reportado por `ort` a nuestro `TensorSpec` de dominio.

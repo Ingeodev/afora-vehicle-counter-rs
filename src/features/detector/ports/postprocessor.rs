@@ -19,9 +19,7 @@ pub struct PostprocessorConfig {
     pub input_side: u32,
     pub batch_size: u32,
 
-    #[cfg(feature = "yolo11")]
     pub conf_threshold: f32,
-    #[cfg(feature = "yolo11")]
     pub nms_iou_threshold: f32,
     
 }
