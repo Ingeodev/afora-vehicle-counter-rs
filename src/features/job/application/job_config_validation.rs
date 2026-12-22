@@ -47,8 +47,10 @@ pub fn validate_job_config(cfg: &JobConfig) -> Result<(), AforaError> {
         if cfg.output.video.crf > 51 {
             errors.push(format!("output.video.crf: {} fuera de rango (0 a 51)", cfg.output.video.crf));
         }
-        check_video_outputs(cfg, &videos, &mut errors);
+        check_outputs(cfg, &videos, VIDEO_EXT, &mut errors);
     }
+    #[cfg(feature = "aftrk")]
+    check_outputs(cfg, &videos, AFTRK_EXT, &mut errors);
     if cfg.output.partial.every_video_s <= 0.0 {
         errors.push("output.partial.every_video_s: debe ser mayor que 0".into());
     }
@@ -81,6 +83,16 @@ pub fn validate_job_config(cfg: &JobConfig) -> Result<(), AforaError> {
     }
     if !(det.nms_iou > 0.0 && det.nms_iou <= 1.0) {
         errors.push(format!("detection.nms_iou: {} fuera de rango (0, 1]", det.nms_iou));
+    }
+    if det.labels.is_empty() || det.labels.len() > 256 {
+        errors.push(format!("detection.labels: {} clases; deben ser entre 1 y 256", det.labels.len()));
+    }
+    let mut unique = std::collections::BTreeSet::new();
+    for l in det.labels.iter().filter(|l| !unique.insert(*l)) {
+        errors.push(format!("detection.labels: '{l}' está repetida"));
+    }
+    if let Err(unknown) = det.kept_classes() {
+        errors.push(format!("detection.classes: clases que no están en detection.labels: {}", unknown.join(", ")));
     }
     if det.classes.as_ref().is_some_and(|c| c.is_empty()) {
         errors.push("detection.classes: la lista está vacía; omítela para conservar todas".into());
@@ -158,10 +170,10 @@ pub fn job_videos(cfg: &JobConfig) -> Result<Vec<PathBuf>, AforaError> {
 
 /// Dos videos no pueden escribir la misma salida, y una salida existente solo se
 /// reemplaza con `output.overwrite`.
-fn check_video_outputs(cfg: &JobConfig, videos: &[PathBuf], errors: &mut Vec<String>) {
+fn check_outputs(cfg: &JobConfig, videos: &[PathBuf], ext: &str, errors: &mut Vec<String>) {
     let mut seen: BTreeMap<PathBuf, &Path> = BTreeMap::new();
     for video in videos {
-        let Some(out) = video_output_path(cfg, video) else {
+        let Some(out) = output_path(cfg, video, ext) else {
             errors.push(format!("input: {} no tiene nombre de archivo", video.display()));
             continue;
         };
@@ -182,10 +194,15 @@ fn check_video_outputs(cfg: &JobConfig, videos: &[PathBuf], errors: &mut Vec<Str
 }
 
 /// Ruta del video etiquetado: misma base que el video de entrada, dentro de `output.dir`.
-pub fn video_output_path(cfg: &JobConfig, video: &Path) -> Option<PathBuf> {
+pub const VIDEO_EXT: &str = "mp4";
+pub const AFTRK_EXT: &str = "aftrk";
+
+/// Salida de un video en `output.dir`: mismo nombre, otra extensión.
+pub fn output_path(cfg: &JobConfig, video: &Path, ext: &str) -> Option<PathBuf> {
     let stem = video.file_stem()?;
     let mut name = stem.to_os_string();
-    name.push(".mp4");
+    name.push(".");
+    name.push(ext);
     Some(cfg.output.dir.join(name))
 }
 
@@ -245,6 +262,21 @@ mod tests {
     }
 
     #[test]
+    fn classes_resolve_to_model_ids_and_unknown_names_are_errors() {
+        let mut cfg = valid_config("classes");
+        assert_eq!(cfg.detection.kept_classes().unwrap().len(), 80);
+
+        cfg.detection.classes = Some(vec!["truck".into(), "car".into()]);
+        assert_eq!(cfg.detection.kept_classes().unwrap(), vec![(2, "car"), (7, "truck")]);
+
+        cfg.detection.classes = Some(vec!["car".into(), "camion".into()]);
+        cfg.detection.labels.push("car".into());
+        let errors = errors_of(&cfg);
+        assert!(errors.iter().any(|e| e.contains("camion")), "{errors:?}");
+        assert!(errors.iter().any(|e| e.contains("'car' está repetida")), "{errors:?}");
+    }
+
+    #[test]
     fn family_must_match_the_compiled_one() {
         let mut cfg = valid_config("family");
         cfg.detection.family = Some(crate::features::job::domain::job_config::ModelFamily::Rfdetr);
@@ -263,7 +295,7 @@ mod tests {
     fn existing_video_output_requires_overwrite() {
         let mut cfg = valid_config("overwrite");
         cfg.output.video.enabled = true;
-        let out = video_output_path(&cfg, &cfg.input.path).unwrap();
+        let out = output_path(&cfg, &cfg.input.path, VIDEO_EXT).unwrap();
         std::fs::create_dir_all(out.parent().unwrap()).unwrap();
         std::fs::write(&out, b"").unwrap();
         assert_eq!(errors_of(&cfg).len(), 1);

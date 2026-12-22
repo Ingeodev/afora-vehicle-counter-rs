@@ -2,6 +2,8 @@ use std::path::PathBuf;
 use crate::core::afora_error::AforaError;
 use crate::features::tracking_suscribers::adapters::logger_subscriber::LoggerSubscriber;
 use crate::features::tracking_suscribers::adapters::video_writer_subscriber::VideoWriterSubscriber;
+#[cfg(feature = "aftrk")]
+use crate::features::tracking_suscribers::adapters::aftrk_writer_subscriber::{AftrkWriterConfig, AftrkWriterSubscriber};
 use crate::features::tracking_suscribers::ports::tracking_subscriber::TrackingSubscriber;
 
 pub enum TrackerSubscriberChoice {
@@ -12,6 +14,15 @@ pub enum TrackerSubscriberChoice {
         height: u32,
         fps: u32,
         crf: u32,
+    },
+    #[cfg(feature = "aftrk")]
+    Aftrk(Box<AftrkWriterConfig>),
+}
+
+impl TrackerSubscriberChoice {
+    /// Si el suscriptor necesita la imagen de cada frame (evento FrameImage).
+    pub fn wants_images(&self) -> bool {
+        matches!(self, TrackerSubscriberChoice::VideoWriter { .. })
     }
 }
 
@@ -33,7 +44,9 @@ impl TrackerSubscriberFactory {
                 fps,
                 crf} => Ok(Box::new(
                 VideoWriterSubscriber::new(output_path, width, height, fps, crf)?
-            ))
+            )),
+            #[cfg(feature = "aftrk")]
+            TrackerSubscriberChoice::Aftrk(cfg) => Ok(Box::new(AftrkWriterSubscriber::new(*cfg))),
             
         }
     }

@@ -107,9 +107,48 @@ pub struct DetectionConfig {
     pub conf_threshold: f32,
     #[serde(default = "default_nms_iou")]
     pub nms_iou: f32,
-    /// Clases del modelo que se conservan y llenan la tabla `classes` del `.aftrk` (fases 4 y 5).
+    /// Nombres de las clases del modelo, en el orden de sus ids. Por defecto, COCO-80.
+    #[serde(default = "default_labels")]
+    pub labels: Vec<String>,
+    /// Clases que se conservan (por nombre, de `labels`); si falta, todas. Llenan la
+    /// tabla `classes` del `.aftrk`.
     #[serde(default)]
     pub classes: Option<Vec<String>>,
+}
+
+impl DetectionConfig {
+    /// Clases que se conservan como `(id del modelo, nombre)`, en orden de id. Devuelve
+    /// los nombres de `classes` que no están en `labels`.
+    pub fn kept_classes(&self) -> Result<Vec<(u32, &str)>, Vec<&str>> {
+        let all = self.labels.iter().enumerate().map(|(i, l)| (i as u32, l.as_str()));
+        let Some(wanted) = &self.classes else {
+            return Ok(all.collect());
+        };
+        let unknown: Vec<&str> =
+            wanted.iter().filter(|w| !self.labels.contains(w)).map(String::as_str).collect();
+        if !unknown.is_empty() {
+            return Err(unknown);
+        }
+        Ok(all.filter(|(_, l)| wanted.iter().any(|w| w == l)).collect())
+    }
+}
+
+/// Las 80 clases de COCO, en el orden de los ids de los modelos entrenados en COCO.
+pub const COCO_LABELS: [&str; 80] = [
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
+    "traffic light", "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat", "dog",
+    "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe", "backpack", "umbrella",
+    "handbag", "tie", "suitcase", "frisbee", "skis", "snowboard", "sports ball", "kite",
+    "baseball bat", "baseball glove", "skateboard", "surfboard", "tennis racket", "bottle",
+    "wine glass", "cup", "fork", "knife", "spoon", "bowl", "banana", "apple", "sandwich", "orange",
+    "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair", "couch", "potted plant",
+    "bed", "dining table", "toilet", "tv", "laptop", "mouse", "remote", "keyboard", "cell phone",
+    "microwave", "oven", "toaster", "sink", "refrigerator", "book", "clock", "vase", "scissors",
+    "teddy bear", "hair drier", "toothbrush",
+];
+
+fn default_labels() -> Vec<String> {
+    COCO_LABELS.iter().map(|s| s.to_string()).collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -28,7 +28,9 @@ pub enum AforaError {
     /// Configuración del job inválida: todos los problemas encontrados, juntos.
     InvalidConfig(Vec<String>),
     InvalidArgument(String),
-    ConfigurationError(String)
+    ConfigurationError(String),
+    /// No se pudo escribir una salida (.aftrk, video etiquetado).
+    OutputError(String),
 }
 
 
@@ -54,6 +56,7 @@ impl fmt::Display for AforaError {
             }
             AforaError::MediaError(msg) => write!(f, "Error al cargar la el recurso multimedia {msg}"),
             AforaError::InvalidArgument(msg) => write!(f, "{msg}"),
+            AforaError::OutputError(msg) => write!(f, "error al escribir la salida: {msg}"),
             AforaError::InvalidConfig(errors) => {
                 write!(f, "configuración inválida:")?;
                 for e in errors {

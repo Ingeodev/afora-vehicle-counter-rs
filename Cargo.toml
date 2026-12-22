@@ -4,7 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = ["onnx", "yolo11"]
+default = ["onnx", "yolo11", "aftrk"]
+
+# Suscriptor AftrkWriter (SQLite). El núcleo compila sin él.
+aftrk = ["dep:aftrk"]
 
 # Backends: uno por compilación (ver src/feature_validation.rs).
 onnx = ["dep:ort"]
@@ -20,6 +23,8 @@ rtdetr = []
 rfdetr = []
 
 [dependencies]
+# shortcut: ruta local hasta que exista el repo Ingeodev/aftrk en GitHub; entonces pasar a git.
+aftrk = { path = "../aftrk", optional = true }
 ort = { version = "=2.0.0-rc.10", optional = true }
 image = "=0.25.10"
 imageproc = "0.27.0"

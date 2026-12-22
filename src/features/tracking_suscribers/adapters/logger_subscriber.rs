@@ -1,82 +1,54 @@
-use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
-use crate::core::afora_error::AforaError;
-use crate::features::tracking_suscribers::domain::tracking_subscriber_input::{FrameTrackingProps};
-use crate::features::tracking_suscribers::ports::tracking_subscriber::TrackingSubscriber;
+
 use indicatif::{ProgressBar, ProgressStyle};
 
+use crate::core::afora_error::AforaError;
+use crate::features::tracking_suscribers::domain::tracking_subscriber_input::{FrameTracks, StreamEnd};
+use crate::features::tracking_suscribers::ports::tracking_subscriber::TrackingSubscriber;
+use crate::shared::domain::video_info::VideoInfo;
+
+/// Muestra el avance del video en la terminal.
 pub struct LoggerSubscriber {
-    fps: Arc<AtomicUsize>,
-    total_frames: Arc<AtomicUsize>,
-    status: ProgressBar,
+    progress: ProgressBar,
+}
+
+impl Default for LoggerSubscriber {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl LoggerSubscriber {
     pub fn new() -> Self {
-
-        let status = ProgressBar::new(0);
-
-        status.set_style(
-            ProgressStyle::with_template("{msg:.blue}")
-                .unwrap(),
-        );
-
-
-        LoggerSubscriber {
-            fps: Arc::new(AtomicUsize::new(0)),
-            total_frames: Arc::new(AtomicUsize::new(0)),
-            status,
-        }
+        Self { progress: ProgressBar::hidden() }
     }
 }
 
 impl TrackingSubscriber for LoggerSubscriber {
-
-    fn on_tracking_start(&mut self) -> Result<(), AforaError> {
-
-        println!("Tracking started");
-
-        let fps = self.fps.clone();
-        let total_frames = self.total_frames.clone();
-        let status = self.status.clone();
-
-        std::thread::spawn(move || {
-
-            loop {
-
-                std::thread::sleep(Duration::from_secs(1));
-
-                let current_fps = fps.swap(0, Ordering::Relaxed);
-                let total = total_frames.load(Ordering::Relaxed);
-
-                status.set_message(format!(
-                    "FPS: {} / total frames: {}",
-                    current_fps,
-                    total
-                ));
-
-                status.tick();
-            }
-
-        });
-
+    fn on_stream_started(&mut self, info: &VideoInfo) -> Result<(), AforaError> {
+        // Frames estimados a partir de la duración; es solo para la barra.
+        let (num, den) = info.fps;
+        let estimate = if num > 0 && den > 0 {
+            (info.duration_us as f64 / 1e6 * num as f64 / den as f64).round() as u64
+        } else {
+            0
+        };
+        self.progress = ProgressBar::new(estimate);
+        if let Ok(style) =
+            ProgressStyle::with_template("{bar:30.blue} {pos}/{len} frames  {per_sec}  {elapsed_precise}")
+        {
+            self.progress.set_style(style);
+        }
         Ok(())
     }
 
-    fn on_tracking_frame(&mut self, tracks: Arc<FrameTrackingProps>) -> Result<(), AforaError> {
-        let now = Instant::now();
-
-        self.fps.fetch_add(1, Ordering::Relaxed);
-        self.total_frames.fetch_add(1, Ordering::Relaxed);
-
+    fn on_frame_tracks(&mut self, _tracks: Arc<FrameTracks>) -> Result<(), AforaError> {
+        self.progress.inc(1);
         Ok(())
     }
 
-    fn on_tracking_finalized(&mut self) -> Result<(), AforaError> {
-        println!("Tracking finished");
-        self.status.finish_and_clear();
+    fn on_stream_ended(&mut self, _end: &StreamEnd) -> Result<(), AforaError> {
+        self.progress.finish_and_clear();
         Ok(())
     }
 }

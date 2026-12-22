@@ -15,6 +15,8 @@ pub struct Detector {
     pub(crate) preprocessor: PreprocessorImpl,
     runtime: RuntimeImpl,
     postprocessor: PostprocessorImpl,
+    /// Ids de clase que se conservan; `None` conserva todas.
+    kept_classes: Option<Vec<u32>>,
 }
 
 impl Detector {
@@ -63,7 +65,13 @@ impl Detector {
             preprocessor,
             runtime,
             postprocessor,
+            kept_classes: None,
         })
+    }
+
+    /// Conserva solo las detecciones de estas clases (ids del modelo).
+    pub fn set_kept_classes(&mut self, kept: Option<Vec<u32>>) {
+        self.kept_classes = kept;
     }
 
     /// Detecta sobre un lote de frames y devuelve una lista de detecciones por frame,
@@ -89,6 +97,11 @@ impl Detector {
             self.postprocessor.postprocess(output, frames[0].original_size())
         )?;
         detections.truncate(real_len);
+        if let Some(kept) = &self.kept_classes {
+            for d in &mut detections {
+                d.retain(|det| kept.contains(&det.class_id));
+            }
+        }
         Ok(detections)
     }
 }

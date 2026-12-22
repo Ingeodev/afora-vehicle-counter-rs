@@ -1,57 +1,84 @@
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use flume::{unbounded, Sender};
+
+use flume::{Sender, bounded};
+
 use crate::core::afora_error::AforaError;
 use crate::features::pipeline::ports::subscriber_broadcast::{SubscriberBroadcast, SubscriberBuilder};
 use crate::features::tracking_suscribers::domain::tracking_subscriber_input::TrackingSubscriberInput;
 
+/// Un hilo y un canal con límite por suscriptor. La política es `block`: con videos
+/// grabados ningún evento se descarta y el núcleo espera al suscriptor más lento.
 pub struct ThreadedSubscriberBroadcaster {
-    senders: Vec<Sender<Arc<TrackingSubscriberInput>>>,
-    handles: Vec<JoinHandle<Result<(), AforaError>>>,
+    subscribers: Vec<SubscriberThread>,
+}
+
+struct SubscriberThread {
+    sender: Option<Sender<Arc<TrackingSubscriberInput>>>,
+    handle: Option<JoinHandle<Result<(), AforaError>>>,
+    wants_images: bool,
 }
 
 impl ThreadedSubscriberBroadcaster {
-    pub fn new(builders: Vec<SubscriberBuilder>) -> Self {
-        let mut senders = Vec::with_capacity(builders.len());
-        let mut handles = Vec::with_capacity(builders.len());
-
-        for builder in builders {
-            let (tx, rx) = unbounded();
-            senders.push(tx);
-
-            handles.push(std::thread::spawn(move || -> Result<(), AforaError> {
-                // La construcción sigue ocurriendo DENTRO del hilo,
-                // exactamente como hoy. Nada cambia en cuanto a !Send.
-                let mut subscriber = builder()?;
-                while let Ok(event) = rx.recv() {
-                    subscriber.notify_event(event)?;
-                }
-                Ok(())
-            }));
-        }
-
-        Self { senders, handles }
+    /// `builders`: cómo construir cada suscriptor (dentro de su hilo) y si necesita imágenes.
+    pub fn new(builders: Vec<(SubscriberBuilder, bool)>, capacity: usize) -> Self {
+        let subscribers = builders
+            .into_iter()
+            .map(|(builder, wants_images)| {
+                let (tx, rx) = bounded::<Arc<TrackingSubscriberInput>>(capacity.max(1));
+                let handle = std::thread::spawn(move || -> Result<(), AforaError> {
+                    // Se construye dentro del hilo: el suscriptor no necesita ser Send.
+                    let mut subscriber = builder()?;
+                    while let Ok(event) = rx.recv() {
+                        subscriber.notify_event(event)?;
+                    }
+                    Ok(())
+                });
+                SubscriberThread { sender: Some(tx), handle: Some(handle), wants_images }
+            })
+            .collect();
+        Self { subscribers }
     }
 }
 
 impl SubscriberBroadcast for ThreadedSubscriberBroadcaster {
-    fn notify(&mut self, input: Arc<TrackingSubscriberInput>) {
-        for sender in &self.senders {
-            let _ = sender.send(input.clone());
-        }
-    }
-
-    fn shutdown(&mut self) -> Result<(), AforaError> {
-        self.senders.clear();
-        for handle in self.handles.drain(..) {
-            match handle.join() {
-                Ok(inner) => inner?,
-                Err(_) => return Err(AforaError::PostprocessError(
-                    "Subscriber thread panicked".into(),
-                )),
+    fn notify(&mut self, input: Arc<TrackingSubscriberInput>) -> Result<(), AforaError> {
+        let is_image = matches!(input.as_ref(), TrackingSubscriberInput::FrameImage(_));
+        for sub in &self.subscribers {
+            if is_image && !sub.wants_images {
+                continue;
+            }
+            if let Some(sender) = &sub.sender {
+                // Solo falla si el hilo del suscriptor ya terminó, es decir, con error:
+                // `shutdown` devuelve ese error.
+                sender.send(input.clone()).map_err(|_| {
+                    AforaError::ConfigurationError("un suscriptor terminó antes de tiempo".into())
+                })?;
             }
         }
         Ok(())
+    }
+
+    fn wants_images(&self) -> bool {
+        self.subscribers.iter().any(|s| s.wants_images)
+    }
+
+    fn shutdown(&mut self) -> Result<(), AforaError> {
+        for sub in &mut self.subscribers {
+            sub.sender = None;
+        }
+        let mut first_error = None;
+        for sub in &mut self.subscribers {
+            if let Some(handle) = sub.handle.take() {
+                let result = handle.join().unwrap_or_else(|_| {
+                    Err(AforaError::ConfigurationError("el hilo de un suscriptor entró en pánico".into()))
+                });
+                if let Err(e) = result {
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        first_error.map_or(Ok(()), Err)
     }
 }
 

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::core::afora_error::AforaError;
 use crate::features::detector::application::detector::Detector;
 use crate::features::media_source::domain::frame_source::FrameSource;
@@ -8,6 +10,7 @@ use crate::features::pipeline::ports::pipeline::Pipeline;
 use crate::features::tracker::ports::tracker::Tracker;
 use crate::features::tracker::tracker_factory::{TrackerChoice, TrackerFactory};
 use crate::features::tracking_suscribers::tracking_subscriber_factory::TrackerSubscriberChoice;
+use crate::shared::domain::video_info::VideoInfo;
 
 /// Reúne las piezas de un pipeline; cada una se consume una sola vez en `build()`.
 /// El `Detector` se presta para reutilizar el modelo cargado entre videos.
@@ -17,6 +20,8 @@ pub struct PipelineBuilder<'a> {
     detector: Option<&'a mut Detector>,
     tracker: Option<Box<dyn Tracker>>,
     subscribers: Vec<TrackerSubscriberChoice>,
+    channel_capacity: usize,
+    video_info: Option<Arc<VideoInfo>>,
 }
 
 impl Default for PipelineBuilder<'_> {
@@ -33,6 +38,8 @@ impl<'a> PipelineBuilder<'a> {
             detector: None,
             tracker: None,
             subscribers: vec![],
+            channel_capacity: 32,
+            video_info: None,
         }
     }
 
@@ -48,6 +55,16 @@ impl<'a> PipelineBuilder<'a> {
 
     pub fn set_detector(&mut self, detector: &'a mut Detector) -> &mut Self {
         self.detector = Some(detector);
+        self
+    }
+
+    pub fn set_channel_capacity(&mut self, capacity: usize) -> &mut Self {
+        self.channel_capacity = capacity;
+        self
+    }
+
+    pub fn set_video_info(&mut self, info: VideoInfo) -> &mut Self {
+        self.video_info = Some(Arc::new(info));
         self
     }
 
@@ -70,6 +87,8 @@ impl<'a> PipelineBuilder<'a> {
             detector: self.detector.take().ok_or_else(|| missing("detector"))?,
             tracker: self.tracker.take().ok_or_else(|| missing("tracker"))?,
             subscribers: std::mem::take(&mut self.subscribers),
+            channel_capacity: self.channel_capacity,
+            video_info: self.video_info.take().ok_or_else(|| missing("información del video"))?,
         };
 
         PipelineFactory::build(config)

@@ -59,7 +59,7 @@ pub fn ts_to_us(ts: i64, time_base: (i32, i32)) -> i64 {
     rounded as i64
 }
 
-fn sha256_file(path: &Path) -> Result<String, AforaError> {
+pub fn sha256_file(path: &Path) -> Result<String, AforaError> {
     let io_err = |e: std::io::Error| AforaError::MediaError(format!("{}: {e}", path.display()));
     let mut file = std::fs::File::open(path).map_err(io_err)?;
     let mut hasher = Sha256::new();

@@ -10,7 +10,7 @@ use crate::features::detector::ports::inference_runtime::{
 use crate::features::detector::ports::postprocessor::PostprocessorConfig;
 use crate::features::detector::ports::preprocessor::PreprocessorConfig;
 use crate::features::job::application::job_config_validation::{
-    job_videos, oc_sort_params, validate_job_config, video_output_path,
+    VIDEO_EXT, job_videos, oc_sort_params, output_path, validate_job_config,
 };
 use crate::features::job::domain::job_config::{Device, JobConfig, OnError, PipelineMode};
 use crate::features::job::domain::job_report::{JobReport, VideoReport, VideoStatus};
@@ -27,13 +27,22 @@ pub const JOB_REPORT_FILE: &str = "job_report.json";
 /// por cada video crea una fuente, un tracker y suscriptores nuevos.
 pub struct JobRunner {
     cfg: JobConfig,
+    /// Datos de la ejecución que van a cada `.aftrk`; el hash del modelo se calcula una vez.
+    #[cfg(feature = "aftrk")]
+    run_info: aftrk::RunInfo,
 }
 
 impl JobRunner {
     /// Valida la configuración completa antes de abrir ningún video ni cargar el modelo.
     pub fn new(cfg: JobConfig) -> Result<Self, AforaError> {
         validate_job_config(&cfg)?;
-        Ok(Self { cfg })
+        #[cfg(feature = "aftrk")]
+        let run_info = run_info(&cfg)?;
+        Ok(Self {
+            cfg,
+            #[cfg(feature = "aftrk")]
+            run_info,
+        })
     }
 
     /// Procesa todos los videos. Un video que falla queda en el reporte y, con
@@ -88,7 +97,7 @@ impl JobRunner {
     fn build_detector(&self) -> Result<Detector, AforaError> {
         let det = &self.cfg.detection;
         let rt = &det.runtime;
-        Detector::new(
+        let mut detector = Detector::new(
             PreprocessorConfig::new(PreprocessFallbackPolicy::Error(
                 "Error en preprocesamiento".to_string(),
             )),
@@ -108,7 +117,9 @@ impl JobRunner {
                 conf_threshold: det.conf_threshold,
                 nms_iou_threshold: det.nms_iou,
             },
-        )
+        )?;
+        detector.set_kept_classes(Some(kept_classes(&self.cfg)?.into_iter().map(|(id, _)| id).collect()));
+        Ok(detector)
     }
 
     fn process_video(&self, detector: &mut Detector, video: &Path) -> VideoReport {
@@ -142,7 +153,7 @@ impl JobRunner {
         let info = probe_video(video)?;
         let fps = info.fps_rounded();
         let (width, height) = (info.width, info.height);
-        report.info = Some(info);
+        report.info = Some(info.clone());
 
         let tracker = oc_sort_params(cfg).map_err(|e| AforaError::InvalidConfig(vec![e]))?;
 
@@ -156,6 +167,8 @@ impl JobRunner {
             })
             .set_media_source(MediaSourceChoice::Video { path: video.to_path_buf(), max_frames: None })?
             .set_detector(detector)
+            .set_video_info(info)
+            .set_channel_capacity(cfg.pipeline.channel_capacity)
             .set_tracker_config(TrackerChoice::OcSort {
                 max_age: tracker.max_age,
                 min_hits: tracker.min_hits,
@@ -166,7 +179,7 @@ impl JobRunner {
             .add_subscriber(TrackerSubscriberChoice::Logger);
 
         if cfg.output.video.enabled {
-            let output_path = video_output_path(cfg, video).ok_or_else(|| {
+            let output_path = output_path(cfg, video, VIDEO_EXT).ok_or_else(|| {
                 AforaError::MediaError(format!("{}: no tiene nombre de archivo", video.display()))
             })?;
             // shortcut: el video etiquetado usa fps entero; con fps variable su duración
@@ -181,10 +194,45 @@ impl JobRunner {
             report.outputs.push(output_path);
         }
 
+        #[cfg(feature = "aftrk")]
+        {
+            let (path, aftrk) = self.aftrk_config(video)?;
+            builder.add_subscriber(TrackerSubscriberChoice::Aftrk(Box::new(aftrk)));
+            report.outputs.push(path);
+        }
+
         let summary = builder.build()?.run()?;
         report.frames = summary.frames;
         report.warnings = summary.warnings;
         Ok(())
+    }
+
+    #[cfg(feature = "aftrk")]
+    fn aftrk_config(
+        &self,
+        video: &Path,
+    ) -> Result<(PathBuf, crate::features::tracking_suscribers::adapters::aftrk_writer_subscriber::AftrkWriterConfig), AforaError> {
+        use crate::features::job::application::job_config_validation::AFTRK_EXT;
+        use crate::features::tracking_suscribers::adapters::aftrk_writer_subscriber::AftrkWriterConfig;
+
+        let cfg = &self.cfg;
+        let no_name = || AforaError::MediaError(format!("{}: no tiene nombre de archivo", video.display()));
+        let path = output_path(cfg, video, AFTRK_EXT).ok_or_else(no_name)?;
+        let size = std::fs::metadata(video)
+            .map_err(|e| AforaError::MediaError(format!("{}: {e}", video.display())))?
+            .len();
+        let aftrk = AftrkWriterConfig {
+            path: path.clone(),
+            overwrite: cfg.output.overwrite,
+            // labels tiene a lo sumo 256 clases (validado), así que el id cabe en u8.
+            classes: kept_classes(cfg)?.into_iter().map(|(id, n)| (id as u8, n.to_string())).collect(),
+            run: self.run_info.clone(),
+            video_file_name: video.file_name().ok_or_else(no_name)?.to_string_lossy().into_owned(),
+            video_size_bytes: size as i64,
+            partial_every_us: (cfg.output.partial.every_video_s * 1e6) as i64,
+            partial_max_points: cfg.output.partial.max_points,
+        };
+        Ok((path, aftrk))
     }
 
     fn flush_profiling(&self) -> Result<(), AforaError> {
@@ -194,6 +242,36 @@ impl JobRunner {
             .and_then(|_| crate::shared::stacktrace::flush_csv(&csv.to_string_lossy()))
             .map_err(|e| AforaError::ConfigurationError(format!("no se pudo escribir {}: {e}", csv.display())))
     }
+}
+
+fn kept_classes(cfg: &JobConfig) -> Result<Vec<(u32, &str)>, AforaError> {
+    cfg.detection.kept_classes().map_err(|unknown| {
+        AforaError::InvalidConfig(vec![format!("detection.classes: clases que no están en detection.labels: {}", unknown.join(", "))])
+    })
+}
+
+#[cfg(feature = "aftrk")]
+fn run_info(cfg: &JobConfig) -> Result<aftrk::RunInfo, AforaError> {
+    use crate::shared::utilities::video_probe::sha256_file;
+
+    let model = &cfg.detection.model;
+    let provider = if cfg!(feature = "rk3588") {
+        "rknn"
+    } else if cfg.detection.runtime.device == Device::Cuda {
+        "onnx-cuda"
+    } else {
+        "onnx-cpu"
+    };
+    Ok(aftrk::RunInfo {
+        started_at: humantime::format_rfc3339_seconds(SystemTime::now()).to_string(),
+        config_json: serde_json::to_string(cfg)
+            .map_err(|e| AforaError::ConfigurationError(format!("no se pudo serializar la configuración: {e}")))?,
+        lib_version: env!("CARGO_PKG_VERSION").to_string(),
+        model_name: model.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        model_sha256: sha256_file(model)?,
+        tracker: "oc_sort".to_string(),
+        provider: provider.to_string(),
+    })
 }
 
 /// Escribe a un temporal y lo renombra, para no dejar un reporte a medias si el proceso muere.

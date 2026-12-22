@@ -11,7 +11,10 @@ pub struct PipelineFactory;
 impl PipelineFactory {
     pub fn build<'a>(pipeline_config: PipelineConfig<'a>) -> Result<Box<dyn Pipeline + 'a>, AforaError> {
 
-        let broadcaster = Box::new(Self::build_broadcaster(pipeline_config.subscribers));
+        let broadcaster = Box::new(Self::build_broadcaster(
+            pipeline_config.subscribers,
+            pipeline_config.channel_capacity,
+        ));
 
         match pipeline_config.execution_mode {
             ExecutionMode::Sequential =>
@@ -21,6 +24,7 @@ impl PipelineFactory {
                         pipeline_config.detector,
                         pipeline_config.tracker,
                         broadcaster,
+                        pipeline_config.video_info,
                     )
                 )),
         }
@@ -28,14 +32,16 @@ impl PipelineFactory {
 
     fn build_broadcaster(
         subscriber_choices: Vec<TrackerSubscriberChoice>,
+        capacity: usize,
     ) -> ThreadedSubscriberBroadcaster {
-        let builders: Vec<SubscriberBuilder> = subscriber_choices
+        let builders: Vec<(SubscriberBuilder, bool)> = subscriber_choices
             .into_iter()
-            .map(|choice| -> SubscriberBuilder {
-                Box::new(move || TrackerSubscriberFactory::build(choice))
+            .map(|choice| -> (SubscriberBuilder, bool) {
+                let wants_images = choice.wants_images();
+                (Box::new(move || TrackerSubscriberFactory::build(choice)), wants_images)
             })
             .collect();
 
-        ThreadedSubscriberBroadcaster::new(builders)
+        ThreadedSubscriberBroadcaster::new(builders, capacity)
     }
 }
