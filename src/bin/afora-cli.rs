@@ -9,7 +9,8 @@ use afora_vc::features::job::application::job_config_loader::{
     ConfigOverride, load_job_config, parse_override,
 };
 use afora_vc::features::job::application::job_config_validation::validate_job_config;
-use afora_vc::features::job::application::job_runner::run_job;
+use afora_vc::features::job::application::job_runner::{JOB_REPORT_FILE, JobRunner};
+use afora_vc::features::job::domain::job_report::{JobReport, VideoStatus};
 use afora_vc::features::job::domain::job_config::JobConfig;
 
 /// Aforador: detección y tracking de vehículos sobre video.
@@ -90,7 +91,18 @@ impl JobArgs {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match &cli.command {
-        Command::Run(args) => args.load().and_then(|cfg| run_job(&cfg)),
+        Command::Run(args) => args
+            .load()
+            .and_then(JobRunner::new)
+            .and_then(|runner| runner.run())
+            .and_then(|report| {
+                print_summary(&report);
+                if report.failed > 0 {
+                    Err(AforaError::MediaError(format!("{} video(s) fallaron", report.failed)))
+                } else {
+                    Ok(())
+                }
+            }),
         Command::Validate(args) => args.load().and_then(|cfg| {
             validate_job_config(&cfg)?;
             let yaml = serde_yaml::to_string(&cfg)
@@ -106,5 +118,33 @@ fn main() -> ExitCode {
             eprintln!("Error: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn print_summary(report: &JobReport) {
+    for video in &report.videos {
+        match video.status {
+            VideoStatus::Completed => eprintln!(
+                "OK    {} ({} frames, {:.1} s)",
+                video.input.display(),
+                video.frames,
+                video.elapsed_s
+            ),
+            VideoStatus::Failed => eprintln!(
+                "FALLÓ {}: {}",
+                video.input.display(),
+                video.error.as_deref().unwrap_or("error desconocido")
+            ),
+        }
+        for warning in &video.warnings {
+            eprintln!("      aviso: {warning}");
+        }
+    }
+    eprintln!(
+        "{} completados, {} fallidos, {} sin procesar",
+        report.completed, report.failed, report.skipped
+    );
+    if report.config.input.path.is_dir() {
+        eprintln!("reporte: {}", report.config.output.dir.join(JOB_REPORT_FILE).display());
     }
 }

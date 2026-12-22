@@ -1,27 +1,26 @@
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use crate::core::afora_error::AforaError;
 use crate::features::detector::application::detector::Detector;
 use crate::features::detector::ports::preprocessor::Preprocessor;
 use crate::features::media_source::domain::frame_source::FrameSource;
-use crate::features::pipeline::ports::pipeline::Pipeline;
+use crate::features::pipeline::ports::pipeline::{Pipeline, RunSummary};
 use crate::features::pipeline::ports::subscriber_broadcast::SubscriberBroadcast;
 use crate::features::tracker::domain::tracking_input::TrackingInput;
 use crate::features::tracker::ports::tracker::Tracker;
 use crate::features::tracking_suscribers::domain::tracking_subscriber_input::{FrameTrackingProps, TrackingSubscriberInput};
 use crate::stacktrace;
 
-pub struct SequentialPipeline {
+pub struct SequentialPipeline<'a> {
     media_source: Box<dyn FrameSource>,
-    detector: Detector,
+    detector: &'a mut Detector,
     tracker: Box<dyn Tracker>,
     broadcaster: Box<dyn SubscriberBroadcast>,
 }
 
-impl SequentialPipeline {
+impl<'a> SequentialPipeline<'a> {
     pub fn new(
         media_source: Box<dyn FrameSource>,
-        detector: Detector,
+        detector: &'a mut Detector,
         tracker: Box<dyn Tracker>,
         broadcaster: Box<dyn SubscriberBroadcast>,
     ) -> Self {
@@ -34,8 +33,9 @@ impl SequentialPipeline {
     }
 }
 
-impl Pipeline for SequentialPipeline {
-    fn run(&mut self) -> Result<(), AforaError> {
+impl Pipeline for SequentialPipeline<'_> {
+    fn run(&mut self) -> Result<RunSummary, AforaError> {
+        let mut frames: u64 = 0;
 
         self.broadcaster
             .notify(Arc::new(TrackingSubscriberInput::StartTracking));
@@ -78,20 +78,8 @@ impl Pipeline for SequentialPipeline {
                     })
                 })?;
 
-                let time = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_err(|_| {
-                        AforaError::PostprocessError(
-                            "SystemTime before UNIX EPOCH!".into(),
-                        )
-                    })?;
-
-                let subscriber_input = Arc::new(FrameTrackingProps {
-                    frame_id: time.as_secs(),
-                    timestamp: time,
-                    frame,
-                    tracks,
-                });
+                frames += 1;
+                let subscriber_input = Arc::new(FrameTrackingProps { frame, tracks });
 
                 stacktrace!("broadcast_frame", "pipeline", {
                     self.broadcaster.notify(
@@ -108,11 +96,13 @@ impl Pipeline for SequentialPipeline {
         self.broadcaster
             .notify(Arc::new(TrackingSubscriberInput::EndOfTracking));
 
-        self.broadcaster.shutdown()
+        self.broadcaster.shutdown()?;
+
+        Ok(RunSummary { frames, warnings: self.media_source.warnings() })
     }
 }
 
-impl Drop for SequentialPipeline {
+impl Drop for SequentialPipeline<'_> {
     fn drop(&mut self) {
         let _ = self.broadcaster.shutdown();
     }

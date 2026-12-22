@@ -1,10 +1,17 @@
-/// Placeholder mínimo de Frame — en tu crate real esto vive en `shared::domain::frame`
-/// con la lógica real de resize/normalize/letterbox.
+/// Un frame decodificado, con su posición en el video. El tiempo sale siempre del
+/// decodificador (PTS), nunca del reloj del sistema.
 #[derive(Debug, Clone)]
 pub struct Frame {
+    /// Orden de decodificación, desde 0.
+    pub index: u64,
+    /// PTS en unidades del `time_base` del stream.
+    pub pts: i64,
+    /// PTS en microsegundos desde el inicio del video; estrictamente creciente.
+    pub pts_us: i64,
     pub width: u32,
     pub height: u32,
-    pub data: Vec<u8>, // RGB/BGR crudo
+    /// RGB24 empaquetado, `width * height * 3` bytes.
+    pub data: Vec<u8>,
 }
 
 impl Frame {

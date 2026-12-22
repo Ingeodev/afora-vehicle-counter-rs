@@ -1,11 +1,13 @@
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use crate::core::afora_error::AforaError;
 use crate::features::detector::adapters::postprocessor_adapters::COMPILED_FAMILY;
 use crate::features::detector::adapters::runtime_adapters::COMPILED_BACKEND;
 use crate::features::job::domain::job_config::{
-    Device, JobConfig, OcSortParams, PipelineMode, RuntimeKind, TrackerAlgorithm,
+    Device, InputOrder, JobConfig, OcSortParams, PipelineMode, RuntimeKind, TrackerAlgorithm,
 };
+use crate::features::media_source::video_listing::{VideoOrder, list_videos};
 
 /// Revisa la configuración completa y devuelve todos los problemas juntos, para que
 /// un error de escritura no se descubra recién después de procesar el primer video.
@@ -16,18 +18,28 @@ pub fn validate_job_config(cfg: &JobConfig) -> Result<(), AforaError> {
         errors.push(format!("version: {} no soportada (solo 1)", cfg.version));
     }
 
-    // input
-    let input = &cfg.input.path;
-    if input.is_dir() {
-        errors.push(format!(
-            "input.path: {} es una carpeta; el procesamiento de carpetas llega en la fase 3",
-            input.display()
-        ));
-    } else if !input.is_file() {
-        errors.push(format!("input.path: {} no existe", input.display()));
-    }
+    // input y salidas por video
+    let videos = if cfg.input.path.exists() {
+        match job_videos(cfg) {
+            Ok(v) if v.is_empty() => {
+                errors.push(format!(
+                    "input.path: {} no contiene videos con extensión {:?}",
+                    cfg.input.path.display(),
+                    cfg.input.extensions
+                ));
+                v
+            }
+            Ok(v) => v,
+            Err(e) => {
+                errors.push(format!("input.path: {e}"));
+                vec![]
+            }
+        }
+    } else {
+        errors.push(format!("input.path: {} no existe", cfg.input.path.display()));
+        vec![]
+    };
 
-    // output
     if cfg.output.dir.is_file() {
         errors.push(format!("output.dir: {} es un archivo, no una carpeta", cfg.output.dir.display()));
     }
@@ -35,15 +47,7 @@ pub fn validate_job_config(cfg: &JobConfig) -> Result<(), AforaError> {
         if cfg.output.video.crf > 51 {
             errors.push(format!("output.video.crf: {} fuera de rango (0 a 51)", cfg.output.video.crf));
         }
-        if let Some(path) = video_output_path(cfg)
-            && path.exists()
-            && !cfg.output.overwrite
-        {
-            errors.push(format!(
-                "output: {} ya existe; usa output.overwrite: true para reemplazarlo",
-                path.display()
-            ));
-        }
+        check_video_outputs(cfg, &videos, &mut errors);
     }
     if cfg.output.partial.every_video_s <= 0.0 {
         errors.push("output.partial.every_video_s: debe ser mayor que 0".into());
@@ -143,9 +147,43 @@ pub fn oc_sort_params(cfg: &JobConfig) -> Result<OcSortParams, String> {
     }
 }
 
+/// Videos del job, en el orden de procesamiento.
+pub fn job_videos(cfg: &JobConfig) -> Result<Vec<PathBuf>, AforaError> {
+    let order = match cfg.input.order {
+        InputOrder::Name => VideoOrder::Name,
+        InputOrder::Mtime => VideoOrder::Mtime,
+    };
+    list_videos(&cfg.input.path, cfg.input.recursive, &cfg.input.extensions, order)
+}
+
+/// Dos videos no pueden escribir la misma salida, y una salida existente solo se
+/// reemplaza con `output.overwrite`.
+fn check_video_outputs(cfg: &JobConfig, videos: &[PathBuf], errors: &mut Vec<String>) {
+    let mut seen: BTreeMap<PathBuf, &Path> = BTreeMap::new();
+    for video in videos {
+        let Some(out) = video_output_path(cfg, video) else {
+            errors.push(format!("input: {} no tiene nombre de archivo", video.display()));
+            continue;
+        };
+        if let Some(first) = seen.insert(out.clone(), video) {
+            errors.push(format!(
+                "output: {} y {} generarían la misma salida {}",
+                first.display(),
+                video.display(),
+                out.display()
+            ));
+        } else if out.exists() && !cfg.output.overwrite {
+            errors.push(format!(
+                "output: {} ya existe; usa output.overwrite: true para reemplazarlo",
+                out.display()
+            ));
+        }
+    }
+}
+
 /// Ruta del video etiquetado: misma base que el video de entrada, dentro de `output.dir`.
-pub fn video_output_path(cfg: &JobConfig) -> Option<PathBuf> {
-    let stem = cfg.input.path.file_stem()?;
+pub fn video_output_path(cfg: &JobConfig, video: &Path) -> Option<PathBuf> {
+    let stem = video.file_stem()?;
     let mut name = stem.to_os_string();
     name.push(".mp4");
     Some(cfg.output.dir.join(name))
@@ -225,11 +263,36 @@ mod tests {
     fn existing_video_output_requires_overwrite() {
         let mut cfg = valid_config("overwrite");
         cfg.output.video.enabled = true;
-        let out = video_output_path(&cfg).unwrap();
+        let out = video_output_path(&cfg, &cfg.input.path).unwrap();
         std::fs::create_dir_all(out.parent().unwrap()).unwrap();
         std::fs::write(&out, b"").unwrap();
         assert_eq!(errors_of(&cfg).len(), 1);
         cfg.output.overwrite = true;
         assert!(errors_of(&cfg).is_empty());
+    }
+
+    #[test]
+    fn folder_with_videos_is_valid_and_empty_folder_is_not() {
+        let mut cfg = valid_config("folder");
+        let dir = cfg.input.path.parent().unwrap().join("videos");
+        std::fs::create_dir_all(&dir).unwrap();
+        cfg.input.path = dir.clone();
+        assert_eq!(errors_of(&cfg).len(), 1, "carpeta vacía");
+        std::fs::write(dir.join("uno.mp4"), b"").unwrap();
+        assert!(errors_of(&cfg).is_empty());
+    }
+
+    #[test]
+    fn duplicated_output_names_are_rejected() {
+        let mut cfg = valid_config("dup");
+        let dir = cfg.input.path.parent().unwrap().join("dup_videos");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("cam.mp4"), b"").unwrap();
+        std::fs::write(dir.join("sub/cam.mp4"), b"").unwrap();
+        cfg.input.path = dir;
+        cfg.input.recursive = true;
+        cfg.output.video.enabled = true;
+        let errors = errors_of(&cfg);
+        assert!(errors.iter().any(|e| e.contains("misma salida")), "{errors:#?}");
     }
 }

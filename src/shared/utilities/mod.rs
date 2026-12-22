@@ -1,2 +1,2 @@
 pub mod letterbox_transform;
-pub mod get_video_props;
+pub mod video_probe;

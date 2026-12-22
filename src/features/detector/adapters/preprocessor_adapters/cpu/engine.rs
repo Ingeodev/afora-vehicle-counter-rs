@@ -257,6 +257,9 @@ mod tests {
         let data: Vec<u8> = (0..(width * height)).flat_map(|_| [r, g, b]).collect();
 
         Arc::new(Frame {
+            index: 0,
+            pts: 0,
+            pts_us: 0,
             data,
             width,
             height,

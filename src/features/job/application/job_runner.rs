@@ -1,4 +1,8 @@
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime};
+
 use crate::core::afora_error::AforaError;
+use crate::features::detector::application::detector::Detector;
 use crate::features::detector::domain::preprocess_fallback::PreprocessFallbackPolicy;
 use crate::features::detector::ports::inference_runtime::{
     CpuOptions, CudaOptions, InferenceRuntimeConfig, RuntimeOptions,
@@ -6,101 +10,198 @@ use crate::features::detector::ports::inference_runtime::{
 use crate::features::detector::ports::postprocessor::PostprocessorConfig;
 use crate::features::detector::ports::preprocessor::PreprocessorConfig;
 use crate::features::job::application::job_config_validation::{
-    oc_sort_params, validate_job_config, video_output_path,
+    job_videos, oc_sort_params, validate_job_config, video_output_path,
 };
-use crate::features::job::domain::job_config::{Device, JobConfig, PipelineMode};
+use crate::features::job::domain::job_config::{Device, JobConfig, OnError, PipelineMode};
+use crate::features::job::domain::job_report::{JobReport, VideoReport, VideoStatus};
 use crate::features::media_source::media_source_factory::MediaSourceChoice;
 use crate::features::pipeline::domain::pipeline_config::ExecutionMode;
 use crate::features::pipeline::pipeline_builder::PipelineBuilder;
 use crate::features::tracker::tracker_factory::TrackerChoice;
 use crate::features::tracking_suscribers::tracking_subscriber_factory::TrackerSubscriberChoice;
-use crate::shared::utilities::get_video_props::get_video_properties;
+use crate::shared::utilities::video_probe::probe_video;
 
-/// Procesa el video del job: valida, arma el pipeline desde la configuración y lo ejecuta.
-/// shortcut: un solo video y el Detector se crea por llamada; la fase 3 lo convierte en
-/// JobRunner (carpetas, Detector reutilizado y job_report.json).
-pub fn run_job(cfg: &JobConfig) -> Result<(), AforaError> {
-    validate_job_config(cfg)?;
+pub const JOB_REPORT_FILE: &str = "job_report.json";
 
-    std::fs::create_dir_all(&cfg.output.dir).map_err(|e| {
-        AforaError::ConfigurationError(format!("no se pudo crear {}: {e}", cfg.output.dir.display()))
-    })?;
-
-    if cfg.profiling.enabled {
-        crate::shared::stacktrace::init(None);
-    }
-
-    let result = build_and_run(cfg);
-
-    if cfg.profiling.enabled {
-        let csv = cfg.profiling.output_dir.join("stacktrace.csv");
-        std::fs::create_dir_all(&cfg.profiling.output_dir)
-            .and_then(|_| crate::shared::stacktrace::flush_csv(&csv.to_string_lossy()))
-            .map_err(|e| AforaError::ConfigurationError(format!(
-                "no se pudo escribir {}: {e}", csv.display()
-            )))?;
-    }
-
-    result
+/// Ejecuta un job: un video o una carpeta. Carga el modelo una sola vez y lo reutiliza;
+/// por cada video crea una fuente, un tracker y suscriptores nuevos.
+pub struct JobRunner {
+    cfg: JobConfig,
 }
 
-fn build_and_run(cfg: &JobConfig) -> Result<(), AforaError> {
-    let det = &cfg.detection;
-    let rt = &det.runtime;
-    let tracker = oc_sort_params(cfg).map_err(|e| AforaError::InvalidConfig(vec![e]))?;
-
-    let mut builder = PipelineBuilder::new();
-    builder
-        .set_execution_mode(match cfg.pipeline.mode {
-            PipelineMode::Sequential => ExecutionMode::Sequential,
-            PipelineMode::Staged => {
-                return Err(AforaError::InvalidConfig(vec!["pipeline.mode: 'staged' no disponible".into()]));
-            }
-        })
-        .set_media_source(MediaSourceChoice::Video { path: cfg.input.path.clone(), max_frames: None })?
-        .set_runtime(InferenceRuntimeConfig {
-            model_path: det.model.clone(),
-            options: RuntimeOptions {
-                cpu: CpuOptions { num_threads: rt.threads },
-                cuda: (rt.device == Device::Cuda).then_some(CudaOptions {
-                    device_id: rt.device_id,
-                    allow_cpu_fallback: rt.allow_cpu_fallback,
-                }),
-            },
-        })
-        .set_preprocessor_config(PreprocessorConfig::new(PreprocessFallbackPolicy::Error(
-            "Error en preprocesamiento".to_string(),
-        )))
-        .set_postprocessor_config(PostprocessorConfig {
-            input_side: det.input_size,
-            batch_size: det.batch_size,
-            conf_threshold: det.conf_threshold,
-            nms_iou_threshold: det.nms_iou,
-        })
-        .set_tracker_config(TrackerChoice::OcSort {
-            max_age: tracker.max_age,
-            min_hits: tracker.min_hits,
-            iou_threshold: tracker.iou_threshold,
-            delta_t: tracker.delta_t,
-            inertia: tracker.inertia,
-        })?
-        .add_subscriber(TrackerSubscriberChoice::Logger);
-
-    if cfg.output.video.enabled {
-        let props = get_video_properties(&cfg.input.path).map_err(|e| {
-            AforaError::MediaError(format!("{}: {e}", cfg.input.path.display()))
-        })?;
-        let output_path = video_output_path(cfg).ok_or_else(|| {
-            AforaError::InvalidConfig(vec!["input.path: no tiene nombre de archivo".into()])
-        })?;
-        builder.add_subscriber(TrackerSubscriberChoice::VideoWriter {
-            output_path,
-            width: props.width,
-            height: props.height,
-            fps: props.fps,
-            crf: cfg.output.video.crf,
-        });
+impl JobRunner {
+    /// Valida la configuración completa antes de abrir ningún video ni cargar el modelo.
+    pub fn new(cfg: JobConfig) -> Result<Self, AforaError> {
+        validate_job_config(&cfg)?;
+        Ok(Self { cfg })
     }
 
-    builder.build()?.run()
+    /// Procesa todos los videos. Un video que falla queda en el reporte y, con
+    /// `on_error: continue`, no detiene los demás. Solo devuelve `Err` si el job no pudo
+    /// empezar (modelo, carpeta de salida) o no pudo escribir su reporte.
+    pub fn run(&self) -> Result<JobReport, AforaError> {
+        let cfg = &self.cfg;
+        let started_at = SystemTime::now();
+        let videos = job_videos(cfg)?;
+
+        std::fs::create_dir_all(&cfg.output.dir).map_err(|e| {
+            AforaError::ConfigurationError(format!("no se pudo crear {}: {e}", cfg.output.dir.display()))
+        })?;
+        if cfg.profiling.enabled {
+            crate::shared::stacktrace::init(None);
+        }
+
+        let mut detector = self.build_detector()?;
+        let mut reports = Vec::with_capacity(videos.len());
+
+        for video in &videos {
+            let report = self.process_video(&mut detector, video);
+            let stop = report.status == VideoStatus::Failed && cfg.on_error == OnError::Stop;
+            reports.push(report);
+            if stop {
+                break;
+            }
+        }
+
+        if cfg.profiling.enabled {
+            self.flush_profiling()?;
+        }
+
+        let completed = reports.iter().filter(|r| r.status == VideoStatus::Completed).count();
+        let report = JobReport {
+            started_at: humantime::format_rfc3339_seconds(started_at).to_string(),
+            finished_at: humantime::format_rfc3339_seconds(SystemTime::now()).to_string(),
+            lib_version: env!("CARGO_PKG_VERSION"),
+            completed,
+            failed: reports.len() - completed,
+            skipped: videos.len() - reports.len(),
+            videos: reports,
+            config: cfg.clone(),
+        };
+
+        if cfg.input.path.is_dir() {
+            write_report(&report, &cfg.output.dir.join(JOB_REPORT_FILE))?;
+        }
+        Ok(report)
+    }
+
+    fn build_detector(&self) -> Result<Detector, AforaError> {
+        let det = &self.cfg.detection;
+        let rt = &det.runtime;
+        Detector::new(
+            PreprocessorConfig::new(PreprocessFallbackPolicy::Error(
+                "Error en preprocesamiento".to_string(),
+            )),
+            InferenceRuntimeConfig {
+                model_path: det.model.clone(),
+                options: RuntimeOptions {
+                    cpu: CpuOptions { num_threads: rt.threads },
+                    cuda: (rt.device == Device::Cuda).then_some(CudaOptions {
+                        device_id: rt.device_id,
+                        allow_cpu_fallback: rt.allow_cpu_fallback,
+                    }),
+                },
+            },
+            PostprocessorConfig {
+                input_side: det.input_size,
+                batch_size: det.batch_size,
+                conf_threshold: det.conf_threshold,
+                nms_iou_threshold: det.nms_iou,
+            },
+        )
+    }
+
+    fn process_video(&self, detector: &mut Detector, video: &Path) -> VideoReport {
+        let started = Instant::now();
+        let mut report = VideoReport {
+            input: video.to_path_buf(),
+            status: VideoStatus::Failed,
+            error: None,
+            info: None,
+            frames: 0,
+            elapsed_s: 0.0,
+            outputs: vec![],
+            warnings: vec![],
+        };
+
+        match self.run_pipeline(detector, video, &mut report) {
+            Ok(()) => report.status = VideoStatus::Completed,
+            Err(e) => report.error = Some(e.to_string()),
+        }
+        report.elapsed_s = started.elapsed().as_secs_f64();
+        report
+    }
+
+    fn run_pipeline(
+        &self,
+        detector: &mut Detector,
+        video: &Path,
+        report: &mut VideoReport,
+    ) -> Result<(), AforaError> {
+        let cfg = &self.cfg;
+        let info = probe_video(video)?;
+        let fps = info.fps_rounded();
+        let (width, height) = (info.width, info.height);
+        report.info = Some(info);
+
+        let tracker = oc_sort_params(cfg).map_err(|e| AforaError::InvalidConfig(vec![e]))?;
+
+        let mut builder = PipelineBuilder::new();
+        builder
+            .set_execution_mode(match cfg.pipeline.mode {
+                PipelineMode::Sequential => ExecutionMode::Sequential,
+                PipelineMode::Staged => {
+                    return Err(AforaError::InvalidConfig(vec!["pipeline.mode: 'staged' no disponible".into()]));
+                }
+            })
+            .set_media_source(MediaSourceChoice::Video { path: video.to_path_buf(), max_frames: None })?
+            .set_detector(detector)
+            .set_tracker_config(TrackerChoice::OcSort {
+                max_age: tracker.max_age,
+                min_hits: tracker.min_hits,
+                iou_threshold: tracker.iou_threshold,
+                delta_t: tracker.delta_t,
+                inertia: tracker.inertia,
+            })?
+            .add_subscriber(TrackerSubscriberChoice::Logger);
+
+        if cfg.output.video.enabled {
+            let output_path = video_output_path(cfg, video).ok_or_else(|| {
+                AforaError::MediaError(format!("{}: no tiene nombre de archivo", video.display()))
+            })?;
+            // shortcut: el video etiquetado usa fps entero; con fps variable su duración
+            // puede diferir del original. Los tiempos del análisis salen del PTS, no de aquí.
+            builder.add_subscriber(TrackerSubscriberChoice::VideoWriter {
+                output_path: output_path.clone(),
+                width,
+                height,
+                fps,
+                crf: cfg.output.video.crf,
+            });
+            report.outputs.push(output_path);
+        }
+
+        let summary = builder.build()?.run()?;
+        report.frames = summary.frames;
+        report.warnings = summary.warnings;
+        Ok(())
+    }
+
+    fn flush_profiling(&self) -> Result<(), AforaError> {
+        let dir = &self.cfg.profiling.output_dir;
+        let csv = dir.join("stacktrace.csv");
+        std::fs::create_dir_all(dir)
+            .and_then(|_| crate::shared::stacktrace::flush_csv(&csv.to_string_lossy()))
+            .map_err(|e| AforaError::ConfigurationError(format!("no se pudo escribir {}: {e}", csv.display())))
+    }
+}
+
+/// Escribe a un temporal y lo renombra, para no dejar un reporte a medias si el proceso muere.
+fn write_report(report: &JobReport, path: &Path) -> Result<(), AforaError> {
+    let err = |e: String| AforaError::ConfigurationError(format!("no se pudo escribir {}: {e}", path.display()));
+    let json = serde_json::to_string_pretty(report).map_err(|e| err(e.to_string()))?;
+    let tmp: PathBuf = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json)
+        .and_then(|_| std::fs::rename(&tmp, path))
+        .map_err(|e| err(e.to_string()))
 }

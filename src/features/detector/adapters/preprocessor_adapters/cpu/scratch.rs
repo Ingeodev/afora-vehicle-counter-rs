@@ -295,6 +295,9 @@ mod tests {
             .collect();
 
         Frame {
+            index: 0,
+            pts: 0,
+            pts_us: 0,
             data,
             width,
             height,

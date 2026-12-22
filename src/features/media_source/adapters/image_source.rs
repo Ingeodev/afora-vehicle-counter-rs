@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use crate::core::afora_error::AforaError;
+use crate::features::media_source::domain::frame_source::FrameSource;
 use crate::shared::domain::frame::Frame;
 
 pub struct ImageSource {
@@ -45,8 +46,12 @@ fn load_image_as_frame(
     let rgb = image.to_rgb8();
 
     Ok(Frame {
+        index: 0,
+        pts: 0,
+        pts_us: 0,
         width: rgb.width(),
         height: rgb.height(),
         data: rgb.into_raw(),
     })
 }
+impl FrameSource for ImageSource {}

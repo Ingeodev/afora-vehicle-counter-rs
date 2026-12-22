@@ -1,5 +1,4 @@
 use crate::core::afora_error::AforaError;
-use crate::features::pipeline::adapters::multithreaded_pipeline::MultithreadedPipeline;
 use crate::features::pipeline::adapters::sequential_pipeline::SequentialPipeline;
 use crate::features::pipeline::adapters::threated_subscriber_broadcaster::ThreadedSubscriberBroadcaster;
 use crate::features::pipeline::domain::pipeline_config::{ExecutionMode, PipelineConfig};
@@ -7,12 +6,10 @@ use crate::features::pipeline::ports::pipeline::Pipeline;
 use crate::features::pipeline::ports::subscriber_broadcast::SubscriberBuilder;
 use crate::features::tracking_suscribers::tracking_subscriber_factory::{TrackerSubscriberChoice, TrackerSubscriberFactory};
 
-pub struct PipelineFactory {
-    pipeline_config: PipelineConfig
-}
+pub struct PipelineFactory;
 
 impl PipelineFactory {
-    pub fn build(pipeline_config: PipelineConfig) -> Result<Box<dyn Pipeline>, AforaError> {
+    pub fn build<'a>(pipeline_config: PipelineConfig<'a>) -> Result<Box<dyn Pipeline + 'a>, AforaError> {
 
         let broadcaster = Box::new(Self::build_broadcaster(pipeline_config.subscribers));
 
@@ -20,15 +17,6 @@ impl PipelineFactory {
             ExecutionMode::Sequential =>
                 Ok(Box::new(
                     SequentialPipeline::new(
-                        pipeline_config.media_source,
-                        pipeline_config.detector,
-                        pipeline_config.tracker,
-                        broadcaster,
-                    )
-                )),
-            ExecutionMode::Multithreaded =>
-                Ok(Box::new(
-                    MultithreadedPipeline::new(
                         pipeline_config.media_source,
                         pipeline_config.detector,
                         pipeline_config.tracker,
