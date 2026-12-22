@@ -66,12 +66,16 @@ impl Detector {
         })
     }
 
-    pub fn detect(&mut self, frames: Vec<Arc<Frame>>) -> Result<Vec<Vec<Detection>>, AforaError> {
+    /// Detecta sobre un lote de frames y devuelve una lista de detecciones por frame,
+    /// en el mismo orden. Acepta lotes más chicos que el del modelo (el último de un video).
+    pub fn detect(&mut self, mut frames: Vec<Arc<Frame>>) -> Result<Vec<Vec<Detection>>, AforaError> {
         if frames.is_empty() {
             return Err(AforaError::PreprocessError(
                 "El batch está vacío".into(),
             ));
         }
+
+        let real_len = pad_batch(&mut frames, self.runtime.input_spec().shape[0]);
 
         let input = stacktrace!("detection_preprocessing", "detect",
             self.preprocessor.preprocess(frames.clone())
@@ -81,8 +85,54 @@ impl Detector {
             self.runtime.run(&input)
         )?;
 
-        stacktrace!("detection_postprocessing", "detect",
+        let mut detections = stacktrace!("detection_postprocessing", "detect",
             self.postprocessor.postprocess(output, frames[0].original_size())
-        )
+        )?;
+        detections.truncate(real_len);
+        Ok(detections)
+    }
+}
+
+/// Si el modelo tiene lote fijo (`model_batch > 0`) y llegan menos frames, completa el lote
+/// repitiendo el último frame (clona el `Arc`, no la imagen). Devuelve cuántos frames eran
+/// reales, para descartar después las detecciones del relleno. Con lote dinámico no cambia nada.
+fn pad_batch(frames: &mut Vec<Arc<Frame>>, model_batch: i64) -> usize {
+    let real_len = frames.len();
+    if model_batch > 0 && real_len < model_batch as usize
+        && let Some(last) = frames.last().cloned()
+    {
+        frames.resize(model_batch as usize, last);
+    }
+    real_len
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frames(n: u64) -> Vec<Arc<Frame>> {
+        (0..n)
+            .map(|index| Arc::new(Frame { index, pts: 0, pts_us: 0, width: 1, height: 1, data: vec![0; 3] }))
+            .collect()
+    }
+
+    #[test]
+    fn fixed_batch_is_padded_with_the_last_frame() {
+        let mut batch = frames(2);
+        assert_eq!(pad_batch(&mut batch, 4), 2);
+        let indices: Vec<u64> = batch.iter().map(|f| f.index).collect();
+        assert_eq!(indices, [0, 1, 1, 1]);
+        assert!(Arc::ptr_eq(&batch[1], &batch[3]), "el relleno no copia la imagen");
+    }
+
+    #[test]
+    fn full_or_dynamic_batch_is_untouched() {
+        let mut full = frames(4);
+        assert_eq!(pad_batch(&mut full, 4), 4);
+        assert_eq!(full.len(), 4);
+
+        let mut dynamic = frames(2);
+        assert_eq!(pad_batch(&mut dynamic, -1), 2);
+        assert_eq!(dynamic.len(), 2);
     }
 }
