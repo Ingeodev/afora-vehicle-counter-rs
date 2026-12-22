@@ -26,8 +26,8 @@ detection:
   classes: [car, bus, truck, motorcycle, bicycle]
 
 tracking:
-  algorithm: oc_sort            # fast_tracker llega en la fase 6 (jamtrack-rs)
-  params: { max_age: 30, min_hits: 1, iou_threshold: 0.3, delta_t: 3, inertia: 0.2 }
+  algorithm: fast_tracker       # fast_tracker | oc_sort | byte_track | boost_track | bot_sort | oc_sort_trackforge
+  params: { track_thresh: 0.6, match_thresh: 0.7, track_buffer: 30 }
 
 pipeline:
   mode: sequential

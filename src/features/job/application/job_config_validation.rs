@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 use crate::core::afora_error::AforaError;
 use crate::features::detector::adapters::postprocessor_adapters::COMPILED_FAMILY;
 use crate::features::detector::adapters::runtime_adapters::COMPILED_BACKEND;
+use crate::features::tracker::domain::tracker_params::TrackerParams;
 use crate::features::job::domain::job_config::{
-    Device, InputOrder, JobConfig, OcSortParams, PipelineMode, RuntimeKind, TrackerAlgorithm,
+    Device, InputOrder, JobConfig, PipelineMode, RuntimeKind, TrackerAlgorithm,
 };
 use crate::features::media_source::video_listing::{VideoOrder, list_videos};
 
@@ -99,19 +100,12 @@ pub fn validate_job_config(cfg: &JobConfig) -> Result<(), AforaError> {
     }
 
     // tracking
-    match oc_sort_params(cfg) {
-        Ok(params) => {
-            if params.max_age == 0 {
-                errors.push("tracking.params.max_age: debe ser al menos 1".into());
-            }
-            if !(params.iou_threshold > 0.0 && params.iou_threshold <= 1.0) {
-                errors.push(format!("tracking.params.iou_threshold: {} fuera de rango (0, 1]", params.iou_threshold));
-            }
-            if !(0.0..=1.0).contains(&params.inertia) {
-                errors.push(format!("tracking.params.inertia: {} fuera de rango [0, 1]", params.inertia));
-            }
-        }
+    match tracker_params(cfg) {
+        Ok(params) => errors.extend(params.validate()),
         Err(e) => errors.push(e),
+    }
+    if cfg.tracking.rois.is_some() && cfg.tracking.algorithm != TrackerAlgorithm::FastTracker {
+        errors.push("tracking.rois: solo se usan con tracking.algorithm: fast_tracker".into());
     }
 
     // pipeline
@@ -149,14 +143,21 @@ fn validate_runtime(cfg: &JobConfig, errors: &mut Vec<String>) {
     }
 }
 
-/// Parámetros de OC-SORT leídos de `tracking.params`, con sus valores por defecto.
-pub fn oc_sort_params(cfg: &JobConfig) -> Result<OcSortParams, String> {
-    match cfg.tracking.algorithm {
-        TrackerAlgorithm::OcSort => {
-            serde_path_to_error::deserialize::<_, OcSortParams>(cfg.tracking.params.clone())
-                .map_err(|e| format!("tracking.params ({}): {}", e.path(), e.inner()))
-        }
+/// Parámetros del algoritmo elegido, leídos de `tracking.params` con sus valores por defecto.
+pub fn tracker_params(cfg: &JobConfig) -> Result<TrackerParams, String> {
+    fn parse<T: serde::de::DeserializeOwned>(v: &serde_json::Value) -> Result<T, String> {
+        serde_path_to_error::deserialize::<_, T>(v.clone())
+            .map_err(|e| format!("tracking.params ({}): {}", e.path(), e.inner()))
     }
+    let v = &cfg.tracking.params;
+    Ok(match cfg.tracking.algorithm {
+        TrackerAlgorithm::FastTracker => TrackerParams::FastTracker(parse(v)?),
+        TrackerAlgorithm::OcSort => TrackerParams::OcSort(parse(v)?),
+        TrackerAlgorithm::ByteTrack => TrackerParams::ByteTrack(parse(v)?),
+        TrackerAlgorithm::BoostTrack => TrackerParams::BoostTrack(parse(v)?),
+        TrackerAlgorithm::BotSort => TrackerParams::BotSort(parse(v)?),
+        TrackerAlgorithm::OcSortTrackforge => TrackerParams::OcSortTrackforge(parse(v)?),
+    })
 }
 
 /// Videos del job, en el orden de procesamiento.
@@ -256,9 +257,9 @@ mod tests {
     #[test]
     fn unknown_tracking_param_is_an_error() {
         let mut cfg = valid_config("params");
-        cfg.tracking.params = serde_json::json!({ "track_thresh": 0.6 });
+        cfg.tracking.params = serde_json::json!({ "max_age": 30 });
         let errors = errors_of(&cfg);
-        assert!(errors.iter().any(|e| e.contains("track_thresh")), "{errors:#?}");
+        assert!(errors.iter().any(|e| e.contains("max_age")), "{errors:#?}");
     }
 
     #[test]

@@ -68,7 +68,7 @@ fn to_point(frame: u64, pts_us: i64, t: &TrackingOutput) -> Point {
         h: y2 - y1,
         conf: (t.confidence.clamp(0.0, 1.0) * 255.0).round() as u8,
         cls: t.class_id as u8,
-        flags: 0,
+        flags: if t.predicted { aftrk::FLAG_PREDICTED } else { 0 },
     }
 }
 
@@ -152,9 +152,12 @@ mod tests {
             bbox: BoundingBox { x1: 10.0, y1: 20.0, x2: 30.0, y2: 60.0 },
             class_id: 2,
             confidence: 0.5,
+            predicted: false,
         };
         let p = to_point(7, 1000, &t);
         assert_eq!((p.x, p.y, p.w, p.h), (20.0, 60.0, 20.0, 40.0));
-        assert_eq!((p.frame, p.pts_us, p.conf, p.cls), (7, 1000, 128, 2));
+        assert_eq!((p.frame, p.pts_us, p.conf, p.cls, p.flags), (7, 1000, 128, 2, 0));
+        let predicted = TrackingOutput { predicted: true, ..t };
+        assert_eq!(to_point(7, 1000, &predicted).flags, aftrk::FLAG_PREDICTED);
     }
 }

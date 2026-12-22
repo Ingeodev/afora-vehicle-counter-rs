@@ -10,7 +10,7 @@ use crate::features::detector::ports::inference_runtime::{
 use crate::features::detector::ports::postprocessor::PostprocessorConfig;
 use crate::features::detector::ports::preprocessor::PreprocessorConfig;
 use crate::features::job::application::job_config_validation::{
-    VIDEO_EXT, job_videos, oc_sort_params, output_path, validate_job_config,
+    VIDEO_EXT, job_videos, output_path, tracker_params, validate_job_config,
 };
 use crate::features::job::domain::job_config::{Device, JobConfig, OnError, PipelineMode};
 use crate::features::job::domain::job_report::{JobReport, VideoReport, VideoStatus};
@@ -155,7 +155,11 @@ impl JobRunner {
         let (width, height) = (info.width, info.height);
         report.info = Some(info.clone());
 
-        let tracker = oc_sort_params(cfg).map_err(|e| AforaError::InvalidConfig(vec![e]))?;
+        let tracker = TrackerChoice {
+            params: tracker_params(cfg).map_err(|e| AforaError::InvalidConfig(vec![e]))?,
+            frame_rate: fps,
+            rois: cfg.tracking.rois.clone().unwrap_or_default(),
+        };
 
         let mut builder = PipelineBuilder::new();
         builder
@@ -169,13 +173,7 @@ impl JobRunner {
             .set_detector(detector)
             .set_video_info(info)
             .set_channel_capacity(cfg.pipeline.channel_capacity)
-            .set_tracker_config(TrackerChoice::OcSort {
-                max_age: tracker.max_age,
-                min_hits: tracker.min_hits,
-                iou_threshold: tracker.iou_threshold,
-                delta_t: tracker.delta_t,
-                inertia: tracker.inertia,
-            })?
+            .set_tracker_config(tracker)?
             .add_subscriber(TrackerSubscriberChoice::Logger);
 
         if cfg.output.video.enabled {
@@ -269,7 +267,10 @@ fn run_info(cfg: &JobConfig) -> Result<aftrk::RunInfo, AforaError> {
         lib_version: env!("CARGO_PKG_VERSION").to_string(),
         model_name: model.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         model_sha256: sha256_file(model)?,
-        tracker: "oc_sort".to_string(),
+        tracker: serde_json::to_value(cfg.tracking.algorithm)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default(),
         provider: provider.to_string(),
     })
 }

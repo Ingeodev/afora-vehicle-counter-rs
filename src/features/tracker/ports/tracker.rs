@@ -5,7 +5,10 @@ use crate::features::tracker::domain::tracking_output::TrackingOutput;
 
 /// Asocia detecciones entre frames y entrega ids crudos. NO reasigna ni une ids, ni guarda
 /// historial más allá de lo que el algoritmo necesita.
-pub trait Tracker: Send {
+///
+/// No exige `Send` (BoostTrack de jamtrack-rs no lo es): un pipeline con hilos construye el
+/// tracker dentro del hilo que lo usa, a partir de `TrackerChoice`, que sí es `Send`.
+pub trait Tracker {
     fn update(&mut self, tracking_input: TrackingInput) -> Result<Vec<TrackingOutput>, AforaError>;
 
     /// Trayectorias eliminadas desde la última llamada, en orden de id.

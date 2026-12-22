@@ -30,6 +30,7 @@ ort = { version = "=2.0.0-rc.10", optional = true }
 image = "=0.25.10"
 imageproc = "0.27.0"
 trackforge = "0.3.0"
+jamtrack-rs = { git = "https://github.com/kadu-v/jamtrack-rs.git", rev = "65aa298d6b943f58ed2a9cbe03eb0f454f70640a" }
 ab_glyph = "0.2.32"
 ffmpeg-next = "8.1.0"
 flume = "0.12.0"

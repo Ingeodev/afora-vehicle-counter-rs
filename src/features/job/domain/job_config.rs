@@ -226,36 +226,30 @@ pub struct TrackingConfig {
     /// Parámetros propios del algoritmo; se validan contra su estructura al validar el job.
     #[serde(default = "empty_object")]
     pub params: serde_json::Value,
+    /// Regiones de vía de FastTracker: polígonos de 4 puntos (E1, E2, O2, O1) en píxeles
+    /// del video. Solo con `fast_tracker`.
+    #[serde(default)]
+    pub rois: Option<Vec<[[f32; 2]; 4]>>,
 }
 
 impl Default for TrackingConfig {
     fn default() -> Self {
-        Self { algorithm: TrackerAlgorithm::default(), params: empty_object() }
+        Self { algorithm: TrackerAlgorithm::default(), params: empty_object(), rois: None }
     }
 }
 
-/// Algoritmos disponibles. FastTracker, ByteTrack, BoostTrack y BoT-SORT llegan con
-/// jamtrack-rs en la fase 6.
+/// Algoritmos de tracking. Todos de jamtrack-rs salvo `oc_sort_trackforge`, que se
+/// conserva para comparar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrackerAlgorithm {
     #[default]
+    FastTracker,
     OcSort,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OcSortParams {
-    #[serde(default = "default_max_age")]
-    pub max_age: usize,
-    #[serde(default = "default_min_hits")]
-    pub min_hits: usize,
-    #[serde(default = "default_iou_threshold")]
-    pub iou_threshold: f32,
-    #[serde(default = "default_delta_t")]
-    pub delta_t: usize,
-    #[serde(default = "default_inertia")]
-    pub inertia: f32,
+    ByteTrack,
+    BoostTrack,
+    BotSort,
+    OcSortTrackforge,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -329,11 +323,6 @@ fn default_input_size() -> u32 { 640 }
 fn default_conf_threshold() -> f32 { 0.25 }
 fn default_nms_iou() -> f32 { 0.45 }
 fn default_threads() -> usize { 4 }
-fn default_max_age() -> usize { 30 }
-fn default_min_hits() -> usize { 1 }
-fn default_iou_threshold() -> f32 { 0.3 }
-fn default_delta_t() -> usize { 3 }
-fn default_inertia() -> f32 { 0.2 }
 fn default_channel_capacity() -> usize { 32 }
 fn default_profiling_dir() -> PathBuf { PathBuf::from("./profiling") }
 fn empty_object() -> serde_json::Value { serde_json::Value::Object(Default::default()) }
