@@ -1,4 +1,5 @@
-use std::path::{ PathBuf};
+use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
 
 use ab_glyph::FontArc;
 use ffmpeg_next as ffmpeg;
@@ -13,11 +14,18 @@ use image::RgbImage;
 use crate::core::afora_error::AforaError;
 use crate::features::tracker::domain::tracking_output::TrackingOutput;
 use crate::shared::domain::frame::Frame;
-use crate::shared::domain::overlay::{draw_overlays, load_default_font};
+use crate::shared::domain::overlay::{draw_overlays, draw_trail, load_default_font, track_color};
 use crate::stacktrace;
 use ffmpeg::encoder::video::Encoder as OpenedVideoEncoder;
 
+/// Puntos de estela por track: 30 s a 15 fps. Acota la memoria con vehículos que
+/// pasan mucho tiempo en escena (estacionados, en cola).
+const MAX_TRAIL_POINTS: usize = 450;
+
 pub struct VideoWriter {
+    /// Estela de cada track activo: centro del borde inferior de la caja, el mismo
+    /// punto que guarda el `.aftrk`.
+    trails: BTreeMap<u64, VecDeque<(f32, f32)>>,
     octx: format::context::Output,
     encoder: OpenedVideoEncoder,
     scaler: ScalingContext,
@@ -107,6 +115,7 @@ impl VideoWriter {
             .map_err(|e| AforaError::MediaError(e.to_string()))?;
 
         Ok(Self {
+            trails: BTreeMap::new(),
             octx,
             encoder: opened_encoder,
             scaler,
@@ -136,6 +145,16 @@ impl VideoWriter {
         })?;
 
         stacktrace!("vw_draw_overlays", "video_writer", {
+            for t in tracks {
+                let trail = self.trails.entry(t.id).or_default();
+                if trail.len() == MAX_TRAIL_POINTS {
+                    trail.pop_front();
+                }
+                trail.push_back(((t.bbox.x1 + t.bbox.x2) / 2.0, t.bbox.y2));
+            }
+            for (id, trail) in &self.trails {
+                draw_trail(&mut image, trail.iter().copied(), track_color(*id));
+            }
             draw_overlays(&mut image, tracks, &self.font)
         });
 
@@ -162,6 +181,11 @@ impl VideoWriter {
         stacktrace!("vw_drain_encoder", "video_writer", {
             self.drain_encoder()
         })
+    }
+
+    /// El track terminó: su estela deja de dibujarse.
+    pub fn end_track(&mut self, id: u64) {
+        self.trails.remove(&id);
     }
 
     /// Hay que llamarlo al terminar de escribir todos los frames: hace flush
