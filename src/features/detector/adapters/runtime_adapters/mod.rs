@@ -1,9 +1,10 @@
-#[cfg(feature = "cuda")]
+#[cfg(feature = "onnx")]
 pub mod onnx_runtime;
 #[cfg(feature = "rk3588")]
 pub mod rknn_runtime;
 
-#[cfg(feature = "cuda")]
+// `cuda` activa `onnx`: el mismo OnnxRuntime registra el proveedor CUDA.
+#[cfg(feature = "onnx")]
 pub use onnx_runtime::OnnxRuntime as RuntimeImpl;
 
 #[cfg(feature = "rk3588")]

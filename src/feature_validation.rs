@@ -16,8 +16,12 @@ compile_error!("Solo puede habilitarse un modelo.");
 #[cfg(all(feature="rtdetr", feature="rfdetr"))]
 compile_error!("Solo puede habilitarse un modelo.");
 
-#[cfg(all(feature="rk3588", feature="cuda"))]
-compile_error!("Solo puede habilitarse un backend.");
+// `cuda` incluye `onnx`, así que esta regla cubre también rk3588 + cuda.
+#[cfg(all(feature = "rk3588", feature = "onnx"))]
+compile_error!("Solo puede habilitarse un backend: onnx (CPU), cuda o rk3588.");
+
+#[cfg(not(any(feature = "onnx", feature = "rk3588")))]
+compile_error!("Debe habilitarse un backend: onnx (CPU), cuda o rk3588.");
 
 #[cfg(all(feature = "rk3588", feature = "rtdetr"))]
 compile_error!("RT-DETR no está soportado en RK3588.");

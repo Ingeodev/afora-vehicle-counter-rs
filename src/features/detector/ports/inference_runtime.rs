@@ -33,7 +33,33 @@ pub trait InferenceRuntime: Send + Sync {
 
 pub struct InferenceRuntimeConfig {
     pub model_path: PathBuf,
-    #[cfg(feature = "cuda")]
-    pub num_threads: usize
+    pub options: RuntimeOptions,
+}
+
+/// Opciones por backend, siempre presentes sin importar la feature compilada:
+/// cada runtime lee su sección e ignora las demás.
+#[derive(Debug, Clone, Default)]
+pub struct RuntimeOptions {
+    pub cpu: CpuOptions,
+    pub cuda: CudaOptions,
+}
+
+#[derive(Debug, Clone)]
+pub struct CpuOptions {
+    /// Hilos intra-op de ONNX Runtime; también aplica a las operaciones que CUDA deja en CPU.
+    pub num_threads: usize,
+}
+
+impl Default for CpuOptions {
+    fn default() -> Self {
+        Self { num_threads: 4 }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CudaOptions {
+    pub device_id: i32,
+    /// Si CUDA no carga: `false` (por defecto) falla al cargar; `true` sigue en CPU.
+    pub allow_cpu_fallback: bool,
 }
  

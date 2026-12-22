@@ -1,12 +1,11 @@
-use std::path::PathBuf;
 use std::string::String;
-use ort::execution_providers::{CPUExecutionProvider, CUDAExecutionProvider, ExecutionProvider};
+use ort::execution_providers::{CPUExecutionProvider, ExecutionProviderDispatch};
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::{Tensor, ValueType};
 use crate::core::afora_error::AforaError;
 use crate::features::detector::application::helpers::{bytes_to_f32, f32_slice_to_bytes};
-use crate::features::detector::ports::inference_runtime::{InferenceRuntime, InferenceRuntimeConfig};
+use crate::features::detector::ports::inference_runtime::{InferenceRuntime, InferenceRuntimeConfig, RuntimeOptions};
 use crate::features::detector::ports::tensor_base::{TensorDType, TensorLayout, TensorSpec};
 use crate::features::detector::ports::tensor_input::TensorInput;
 use crate::features::detector::ports::tensor_output::TensorOutput;
@@ -25,32 +24,18 @@ impl OnnxRuntime {
     /// contra lo que el `ModelPipeline` espera.
     pub fn load(config: InferenceRuntimeConfig) -> Result<Self, AforaError> {
 
-        let cuda_provider = CUDAExecutionProvider::default();
-        let cuda_available = cuda_provider.is_available().unwrap_or(false);
-
-        println!("{:?}", cuda_available);
-
         let session = Session::builder()
             .map_err(|e| AforaError::RuntimeLoadError(e.to_string()))?
-            .with_execution_providers([
-                cuda_provider
-                    .build(),
-                    //.error_on_failure(),
-                CPUExecutionProvider::default().build(),
-            ])
+            .with_execution_providers(Self::execution_providers(&config.options))
             .map_err(|e| AforaError::RuntimeLoadError(e.to_string()))?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| AforaError::RuntimeLoadError(e.to_string()))?
-            .with_intra_threads(config.num_threads)
+            .with_intra_threads(config.options.cpu.num_threads)
             .map_err(|e| AforaError::RuntimeLoadError(e.to_string()))?
-            .commit_from_file(config.model_path)
-            .map_err(|e| AforaError::RuntimeLoadError(e.to_string()))?;
-
-        if cuda_available {
-            println!("OnnxRuntime: CUDA execution provider disponible, priorizado.");
-        } else {
-            println!("OnnxRuntime: CUDA no disponible, usando CPU execution provider.");
-        }
+            .commit_from_file(&config.model_path)
+            .map_err(|e| AforaError::RuntimeLoadError(format!(
+                "{}: {e}", config.model_path.display()
+            )))?;
 
         let input_meta = session
             .inputs
@@ -73,6 +58,26 @@ impl OnnxRuntime {
             input_spec,
             output_spec,
         })
+    }
+
+    /// Proveedores en orden de prioridad. Con `cuda`, CUDA va primero y, salvo que la
+    /// configuración permita el respaldo, falla al cargar si no está disponible en vez de
+    /// pasar a CPU sin avisar.
+    fn execution_providers(options: &RuntimeOptions) -> Vec<ExecutionProviderDispatch> {
+        let mut providers = Vec::with_capacity(2);
+
+        #[cfg(feature = "cuda")]
+        {
+            let cuda = ort::execution_providers::CUDAExecutionProvider::default()
+                .with_device_id(options.cuda.device_id)
+                .build();
+            providers.push(if options.cuda.allow_cpu_fallback { cuda } else { cuda.error_on_failure() });
+        }
+        #[cfg(not(feature = "cuda"))]
+        let _ = options;
+
+        providers.push(CPUExecutionProvider::default().build());
+        providers
     }
 
     /// Convierte el tipo de valor reportado por `ort` a nuestro `TensorSpec` de dominio.

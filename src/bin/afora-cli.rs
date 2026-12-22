@@ -1,38 +1,24 @@
 use std::path::PathBuf;
-use crate::core::afora_error::AforaError;
-use crate::features::detector::domain::preprocess_fallback::PreprocessFallbackPolicy;
-use crate::features::detector::ports::inference_runtime::InferenceRuntimeConfig;
-use crate::features::detector::ports::postprocessor::PostprocessorConfig;
-use crate::features::detector::ports::preprocessor::PreprocessorConfig;
-use crate::features::media_source::media_source_factory::MediaSourceChoice;
-use crate::features::pipeline::domain::pipeline_config::ExecutionMode;
-use crate::features::pipeline::pipeline_builder::PipelineBuilder;
-use crate::features::tracker::tracker_factory::TrackerChoice;
-use crate::features::tracking_suscribers::tracking_subscriber_factory::TrackerSubscriberChoice;
-use crate::shared::utilities::get_video_props::get_video_properties;
+use afora_vc::core::afora_error::AforaError;
+use afora_vc::features::detector::domain::preprocess_fallback::PreprocessFallbackPolicy;
+use afora_vc::features::detector::ports::inference_runtime::{CpuOptions, InferenceRuntimeConfig, RuntimeOptions};
+use afora_vc::features::detector::ports::postprocessor::PostprocessorConfig;
+use afora_vc::features::detector::ports::preprocessor::PreprocessorConfig;
+use afora_vc::features::media_source::media_source_factory::MediaSourceChoice;
+use afora_vc::features::pipeline::domain::pipeline_config::ExecutionMode;
+use afora_vc::features::pipeline::pipeline_builder::PipelineBuilder;
+use afora_vc::features::tracker::tracker_factory::TrackerChoice;
+use afora_vc::features::tracking_suscribers::tracking_subscriber_factory::TrackerSubscriberChoice;
+use afora_vc::shared::utilities::get_video_props::get_video_properties;
 
-pub mod features;
-pub mod core;
-mod shared;
-mod feature_validation;
-
+// shortcut: argumentos a mano; la fase 2 del PLAN los reemplaza por JobConfig + clap.
 fn main() -> Result<(), AforaError> {
 
-    //let args = CliArgs::parse()?;
-    
-    let args: CliArgs = CliArgs{
-        source: PathBuf::from("assets/videos/video.mp4"),
-            model_path:  PathBuf::from("assets/models/yolov8n-rk3588.rknn"),
-            max_frames: Some(100),
-            video_output_path: PathBuf::from("assets/videos/output112.mp4"),
-            batch_size: 1,
-            debug: true,
-        debug_tags: Some("pipeline".to_string()),
-    };
+    let args = CliArgs::parse()?;
 
-    crate::shared::debug::set_debug(args.debug);
+    afora_vc::shared::debug::set_debug(args.debug);
     if args.debug {
-        crate::shared::stacktrace::init(args.debug_tags.as_deref());
+        afora_vc::shared::stacktrace::init(args.debug_tags.as_deref());
     }
 
     let mut pipeline_builder = PipelineBuilder::new();
@@ -50,7 +36,10 @@ fn main() -> Result<(), AforaError> {
         })?
         .set_runtime(InferenceRuntimeConfig {
             model_path: args.model_path.clone(),
-            //num_threads: 4,
+            options: RuntimeOptions {
+                cpu: CpuOptions { num_threads: args.threads },
+                ..Default::default()
+            },
         })
         .set_preprocessor_config(PreprocessorConfig::new(
             PreprocessFallbackPolicy::Error("Error en preprocesamiento".to_string()),
@@ -82,13 +71,13 @@ fn main() -> Result<(), AforaError> {
 
     let result = pipeline.run();
     if args.debug {
-        let _ = crate::shared::stacktrace::flush_csv("stacktrace.csv");
+        let _ = afora_vc::shared::stacktrace::flush_csv("stacktrace.csv");
     }
-    if let Err(err) = result {
-        println!("Error: {}", err);
-    }
-
-    Ok(())
+    // Error legible y código de salida distinto de cero (Debug de AforaError usa Display abajo).
+    result.map_err(|err| {
+        eprintln!("Error: {err}");
+        err
+    })
 }
 
 
@@ -100,6 +89,7 @@ struct CliArgs {
     pub debug: bool,
     pub debug_tags: Option<String>,
     batch_size: u32,
+    threads: usize,
 }
 
 impl CliArgs {
@@ -110,6 +100,7 @@ impl CliArgs {
         let mut video_output_path = None;
         let mut max_frames: Option<i32> = None;
         let mut batch_size: u32 = 1;
+        let mut threads: usize = CpuOptions::default().num_threads;
         let mut debug = false;
         let mut debug_tags: Option<String> = None;
 
@@ -145,6 +136,12 @@ impl CliArgs {
                     }
                 }
 
+                "--threads" => {
+                    if let Some(num) = args.next().and_then(|s| s.parse().ok()) {
+                        threads = num;
+                    }
+                }
+
                 "--debug" => {
                     debug = true;
                     if let Some(next) = args.peek() {
@@ -173,7 +170,7 @@ impl CliArgs {
 
             video_output_path: video_output_path.ok_or_else(|| {
                 AforaError::InvalidArgument(
-                    "missing --model".into()
+                    "missing --video_output_path".into()
                 )
             })?.parse().unwrap(),
 
@@ -181,6 +178,7 @@ impl CliArgs {
             debug_tags,
 
             batch_size,
+            threads,
 
             max_frames,
         })

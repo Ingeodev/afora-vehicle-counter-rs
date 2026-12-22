@@ -4,9 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = ["cuda", "yolo11"]
+default = ["onnx", "yolo11"]
 
-cuda = ["dep:ort"]
+# Backends: uno por compilación (ver src/feature_validation.rs).
+onnx = ["dep:ort"]
+cuda = ["onnx", "ort/cuda"]
 rk3588 = [
     "dep:rga",
     "dep:rknpu2"
@@ -18,7 +20,7 @@ rtdetr = []
 rfdetr = []
 
 [dependencies]
-ort = { version = "=2.0.0-rc.10", features = ["cuda"], optional = true }
+ort = { version = "=2.0.0-rc.10", optional = true }
 image = "=0.25.10"
 imageproc = "0.27.0"
 trackforge = "0.3.0"
