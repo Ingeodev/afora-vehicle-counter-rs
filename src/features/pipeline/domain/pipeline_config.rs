@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::features::detector::application::detector::Detector;
-use crate::features::media_source::domain::frame_source::FrameSource;
+use crate::features::media_source::media_source_factory::MediaSourceChoice;
 use crate::features::tracker::ports::tracker::Tracker;
 use crate::features::tracking_suscribers::tracking_subscriber_factory::TrackerSubscriberChoice;
 use crate::shared::domain::video_info::VideoInfo;
@@ -10,7 +10,8 @@ use crate::shared::domain::video_info::VideoInfo;
 /// entre videos; fuente, tracker y suscriptores son nuevos por video.
 pub struct PipelineConfig<'a> {
     pub execution_mode: ExecutionMode,
-    pub media_source: Box<dyn FrameSource>,
+    /// La fuente se abre en el hilo que la lee.
+    pub media_source: MediaSourceChoice,
     pub detector: &'a mut Detector,
     pub tracker: Box<dyn Tracker>,
     pub subscribers: Vec<TrackerSubscriberChoice>,
@@ -22,4 +23,5 @@ pub struct PipelineConfig<'a> {
 
 pub enum ExecutionMode {
     Sequential,
+    Staged,
 }

@@ -1,0 +1,153 @@
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::thread;
+
+use crate::core::afora_error::AforaError;
+use crate::features::detector::application::detector::Detector;
+use crate::features::detector::domain::detection::Detection;
+use crate::features::detector::ports::preprocessor::Preprocessor;
+use crate::features::media_source::media_source_factory::{MediaSourceChoice, MediaSourceFactory};
+use crate::features::pipeline::adapters::tracking_stage::TrackingStage;
+use crate::features::pipeline::ports::pipeline::{Pipeline, RunSummary};
+use crate::shared::domain::frame::Frame;
+use crate::shared::domain::video_info::VideoInfo;
+use crate::stacktrace;
+
+type Batch = Vec<Arc<Frame>>;
+type Detected = (Batch, Vec<Vec<Detection>>);
+
+/// Lotes en espera entre dos etapas. Con 0 (cita) cada etapa entrega su lote cuando la
+/// siguiente lo toma: igual de rápido en CPU que con 1 y con un lote menos de frames
+/// completos en memoria por canal (unos 88 MB con 8 frames a 1440p).
+const QUEUE_BATCHES: usize = 0;
+
+/// Pipeline por etapas: un hilo lector (decodificación y RGB), un hilo detector
+/// (preprocesado con rayon, inferencia y postproceso) y el tracking con la publicación en
+/// el hilo que llama a `run`, unidos por canales con límite. La lectura del lote siguiente
+/// se solapa con la inferencia del actual.
+///
+/// shortcut: preprocesado e inferencia comparten hilo; separarlos si el profiling en GPU
+/// muestra el preprocesado en el camino crítico.
+pub struct StagedPipeline<'a> {
+    media_source: MediaSourceChoice,
+    detector: &'a mut Detector,
+    stage: TrackingStage,
+    video_info: Arc<VideoInfo>,
+}
+
+impl<'a> StagedPipeline<'a> {
+    pub fn new(
+        media_source: MediaSourceChoice,
+        detector: &'a mut Detector,
+        stage: TrackingStage,
+        video_info: Arc<VideoInfo>,
+    ) -> Self {
+        Self { media_source, detector, stage, video_info }
+    }
+
+    /// Devuelve el resultado y las advertencias de la fuente.
+    fn process(&mut self) -> (Result<(), AforaError>, Vec<String>) {
+        if let Err(e) = self.stage.start(self.video_info.clone()) {
+            return (Err(e), Vec::new());
+        }
+        let batch_size = self.detector.preprocessor.batch_size().max(1) as usize;
+        let (to_detector, from_reader) = sync_channel(QUEUE_BATCHES);
+        let (to_tracking, from_detector) = sync_channel(QUEUE_BATCHES);
+        let choice = self.media_source.clone();
+        let detector = &mut *self.detector;
+        let stage = &mut self.stage;
+
+        thread::scope(|s| {
+            let reader = thread::Builder::new()
+                .name("reader".into())
+                .spawn_scoped(s, move || read_batches(choice, batch_size, to_detector));
+            let detecting = thread::Builder::new()
+                .name("detector".into())
+                .spawn_scoped(s, move || detect_batches(detector, from_reader, to_tracking));
+            let (reader, _detecting) = match (reader, detecting) {
+                (Ok(r), Ok(d)) => (r, d),
+                (Err(e), _) | (_, Err(e)) => {
+                    let msg = format!("no se pudo crear un hilo del pipeline: {e}");
+                    return (Err(AforaError::ConfigurationError(msg)), Vec::new());
+                }
+            };
+            // Al volver (fin o error) se suelta `from_detector`: el detector y luego el lector
+            // ven su canal cerrado y terminan.
+            let result = track_batches(stage, from_detector);
+            // Un pánico del lector se propaga como el de cualquier hilo del scope.
+            let warnings = reader.join().unwrap_or_default();
+            (result, warnings)
+        })
+    }
+}
+
+/// Abre la fuente y lee lotes hasta el fin del video, un error o que el detector deje de
+/// recibir. Devuelve las advertencias de la fuente.
+fn read_batches(choice: MediaSourceChoice, batch_size: usize, out: SyncSender<Result<Batch, AforaError>>) -> Vec<String> {
+    let mut source = match MediaSourceFactory::build(choice) {
+        Ok(source) => source,
+        Err(e) => {
+            let _ = out.send(Err(e));
+            return Vec::new();
+        }
+    };
+    let mut next_index = 0u64;
+    loop {
+        let mut batch = Vec::with_capacity(batch_size);
+        while batch.len() < batch_size {
+            match stacktrace!("get_frame", "pipeline", frame = next_index, source.next()) {
+                Some(Ok(frame)) => {
+                    next_index += 1;
+                    batch.push(Arc::new(frame));
+                }
+                Some(Err(e)) => {
+                    let _ = out.send(Err(e));
+                    return source.warnings();
+                }
+                None => break,
+            }
+        }
+        if batch.is_empty() || out.send(Ok(batch)).is_err() {
+            return source.warnings();
+        }
+    }
+}
+
+fn detect_batches(
+    detector: &mut Detector,
+    input: Receiver<Result<Batch, AforaError>>,
+    out: SyncSender<Result<Detected, AforaError>>,
+) {
+    for batch in input {
+        let detected = batch.and_then(|batch| {
+            let first = batch[0].index;
+            let detections = stacktrace!("detection", "pipeline", frame = first, detector.detect(batch.clone()))?;
+            Ok((batch, detections))
+        });
+        let failed = detected.is_err();
+        if out.send(detected).is_err() || failed {
+            return;
+        }
+    }
+}
+
+fn track_batches(stage: &mut TrackingStage, input: Receiver<Result<Detected, AforaError>>) -> Result<(), AforaError> {
+    for detected in input {
+        let (batch, detections) = detected?;
+        for (frame, detections) in batch.into_iter().zip(detections) {
+            // La muestra del profiling se ancla en la última etapa: empieza cuando el tracking
+            // llega al frame de inicio, con las etapas anteriores ya trabajando por delante.
+            crate::shared::profiling::reach_frame(frame.index);
+            stage.on_frame(frame, detections)?;
+        }
+    }
+    Ok(())
+}
+
+impl Pipeline for StagedPipeline<'_> {
+    fn run(&mut self) -> Result<RunSummary, AforaError> {
+        let (result, warnings) = self.process();
+        let frames = self.stage.finish(result)?;
+        Ok(RunSummary { frames, warnings })
+    }
+}

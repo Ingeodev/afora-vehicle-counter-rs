@@ -172,23 +172,23 @@ impl JobRunner {
             rois: cfg.tracking.rois.clone().unwrap_or_default(),
         };
 
-        // Con profiling se procesan el calentamiento y 5 lotes, y el video termina ahí.
-        let batch = cfg.detection.batch_size;
-        let sample_start = cfg.profiling.sample_start(batch);
+        // Con profiling se procesan el calentamiento, la muestra de 5 lotes y 2 lotes más,
+        // para que en el pipeline por etapas ninguna etapa se vacíe dentro de la muestra.
+        let batch = cfg.detection.batch_size as u64;
+        let sample_start = cfg.profiling.sample_start(batch as u32);
+        let sample_end = sample_start + 5 * batch;
         let max_frames = cfg
             .profiling
             .enabled
-            .then(|| i32::try_from(sample_start + 5 * batch as u64).unwrap_or(i32::MAX));
+            .then(|| i32::try_from(sample_end + 2 * batch).unwrap_or(i32::MAX));
 
         let mut builder = PipelineBuilder::new();
         builder
             .set_execution_mode(match cfg.pipeline.mode {
                 PipelineMode::Sequential => ExecutionMode::Sequential,
-                PipelineMode::Staged => {
-                    return Err(AforaError::InvalidConfig(vec!["pipeline.mode: 'staged' no disponible".into()]));
-                }
+                PipelineMode::Staged => ExecutionMode::Staged,
             })
-            .set_media_source(MediaSourceChoice::Video { path: video.to_path_buf(), max_frames })?
+            .set_media_source(MediaSourceChoice::Video { path: video.to_path_buf(), max_frames })
             .set_detector(detector)
             .set_video_info(info)
             .set_channel_capacity(cfg.pipeline.channel_capacity)
@@ -220,21 +220,23 @@ impl JobRunner {
 
         #[cfg(feature = "profiling")]
         if cfg.profiling.enabled {
-            crate::shared::profiling::begin_sample(sample_start);
+            crate::shared::profiling::begin_sample(sample_start, sample_end);
         }
         #[cfg_attr(not(feature = "profiling"), allow(unused_variables))]
         let run_started = Instant::now();
         let result = builder.build().and_then(|mut p| p.run());
         #[cfg(feature = "profiling")]
         if cfg.profiling.enabled {
+            let window_us = crate::shared::profiling::sample_window();
             let (events, threads) = crate::shared::profiling::end_sample();
             if let Ok(summary) = &result {
                 let sample = SampleCounts {
                     start_frame: sample_start,
-                    frames: summary.frames.saturating_sub(sample_start),
+                    frames: summary.frames.min(sample_end).saturating_sub(sample_start),
                     frames_total: summary.frames,
                     elapsed_total_s: run_started.elapsed().as_secs_f64(),
                     fps: fps_fraction,
+                    window_us,
                 };
                 report.profiling = Some(self.write_profiling(events, &threads, video, sample)?);
             }
@@ -272,6 +274,7 @@ impl JobRunner {
             elapsed_total_s: sample.elapsed_total_s,
             gpu: if rt.device == Device::Cuda { format!("cuda:{}", rt.device_id) } else { "cpu".into() },
             renames: cfg.profiling.rename_pairs(),
+            window_us: sample.window_us,
         };
         let r = write_report(events, threads, &meta, &cfg.profiling.output_dir).map_err(|e| {
             AforaError::OutputError(format!("profiling en {}: {e}", cfg.profiling.output_dir.display()))
@@ -355,6 +358,7 @@ struct SampleCounts {
     frames_total: u64,
     elapsed_total_s: f64,
     fps: (i32, i32),
+    window_us: Option<(u64, u64)>,
 }
 
 /// Escribe a un temporal y lo renombra, para no dejar un reporte a medias si el proceso muere.

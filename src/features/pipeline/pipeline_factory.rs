@@ -1,5 +1,7 @@
 use crate::core::afora_error::AforaError;
 use crate::features::pipeline::adapters::sequential_pipeline::SequentialPipeline;
+use crate::features::pipeline::adapters::staged_pipeline::StagedPipeline;
+use crate::features::pipeline::adapters::tracking_stage::TrackingStage;
 use crate::features::pipeline::adapters::threated_subscriber_broadcaster::ThreadedSubscriberBroadcaster;
 use crate::features::pipeline::domain::pipeline_config::{ExecutionMode, PipelineConfig};
 use crate::features::pipeline::ports::pipeline::Pipeline;
@@ -11,23 +13,18 @@ pub struct PipelineFactory;
 impl PipelineFactory {
     pub fn build<'a>(pipeline_config: PipelineConfig<'a>) -> Result<Box<dyn Pipeline + 'a>, AforaError> {
 
-        let broadcaster = Box::new(Self::build_broadcaster(
-            pipeline_config.subscribers,
-            pipeline_config.channel_capacity,
-        ));
+        let c = pipeline_config;
+        let broadcaster = Box::new(Self::build_broadcaster(c.subscribers, c.channel_capacity));
+        let stage = TrackingStage::new(c.tracker, broadcaster);
 
-        match pipeline_config.execution_mode {
-            ExecutionMode::Sequential =>
-                Ok(Box::new(
-                    SequentialPipeline::new(
-                        pipeline_config.media_source,
-                        pipeline_config.detector,
-                        pipeline_config.tracker,
-                        broadcaster,
-                        pipeline_config.video_info,
-                    )
-                )),
-        }
+        Ok(match c.execution_mode {
+            ExecutionMode::Sequential => {
+                Box::new(SequentialPipeline::new(c.media_source, c.detector, stage, c.video_info))
+            }
+            ExecutionMode::Staged => {
+                Box::new(StagedPipeline::new(c.media_source, c.detector, stage, c.video_info))
+            }
+        })
     }
 
     fn build_broadcaster(

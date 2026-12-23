@@ -4,6 +4,7 @@ use crate::features::media_source::adapters::image_source::ImageSource;
 use crate::features::media_source::adapters::video_source::VideoSource;
 use crate::features::media_source::domain::frame_source::FrameSource;
 
+#[derive(Debug, Clone)]
 pub enum MediaSourceChoice {
     Image{path: PathBuf},
     Video{path: PathBuf, max_frames: Option<i32>},

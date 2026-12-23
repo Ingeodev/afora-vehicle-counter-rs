@@ -35,6 +35,8 @@ pub struct SampleMeta {
     pub gpu: String,
     /// Columnas del histórico a renombrar: (viejo, nuevo), sin el sufijo `_ms`.
     pub renames: Vec<(String, String)>,
+    /// Ventana de la muestra (`profiling::sample_window`).
+    pub window_us: Option<(u64, u64)>,
 }
 
 pub struct SampleReport {
@@ -65,12 +67,8 @@ pub fn write_report(
     meta: &SampleMeta,
     output_dir: &Path,
 ) -> io::Result<SampleReport> {
-    // La muestra va del primer al último evento con frame; los eventos sin frame cuentan
-    // si empiezan dentro de ese intervalo.
-    let framed = events.iter().filter(|e| e.frame.is_some());
-    let span_start = framed.clone().map(|e| e.start_us).min();
-    let span_end = framed.clone().map(|e| e.start_us + e.dur_us as u64).max();
-    let (Some(t0), Some(t1)) = (span_start, span_end) else {
+    // Cuentan los eventos que empiezan dentro de la ventana de la muestra.
+    let Some((t0, t1)) = meta.window_us else {
         return Err(io::Error::other(
             "la muestra no registró frames: ¿el video tiene menos frames que profiling.start_frame?",
         ));

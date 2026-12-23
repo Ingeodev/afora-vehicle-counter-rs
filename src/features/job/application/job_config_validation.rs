@@ -6,7 +6,7 @@ use crate::features::detector::adapters::postprocessor_adapters::COMPILED_FAMILY
 use crate::features::detector::adapters::runtime_adapters::COMPILED_BACKEND;
 use crate::features::tracker::domain::tracker_params::TrackerParams;
 use crate::features::job::domain::job_config::{
-    Device, InputOrder, JobConfig, PipelineMode, RuntimeKind, TrackerAlgorithm,
+    Device, InputOrder, JobConfig, RuntimeKind, TrackerAlgorithm,
 };
 use crate::features::media_source::video_listing::{VideoOrder, list_videos};
 
@@ -123,9 +123,6 @@ pub fn validate_job_config(cfg: &JobConfig) -> Result<(), AforaError> {
     }
 
     // pipeline
-    if cfg.pipeline.mode == PipelineMode::Staged {
-        errors.push("pipeline.mode: 'staged' llega en la fase 8; usa 'sequential'".into());
-    }
     if cfg.pipeline.channel_capacity == 0 {
         errors.push("pipeline.channel_capacity: debe ser al menos 1".into());
     }
@@ -263,7 +260,7 @@ mod tests {
         cfg.detection.conf_threshold = 2.0;
         cfg.detection.input_size = 650;
         cfg.detection.model = "no/existe.onnx".into();
-        cfg.pipeline.mode = PipelineMode::Staged;
+        cfg.pipeline.channel_capacity = 0;
         let errors = errors_of(&cfg);
         assert_eq!(errors.len(), 5, "{errors:#?}");
     }

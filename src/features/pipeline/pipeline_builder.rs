@@ -2,8 +2,7 @@ use std::sync::Arc;
 
 use crate::core::afora_error::AforaError;
 use crate::features::detector::application::detector::Detector;
-use crate::features::media_source::domain::frame_source::FrameSource;
-use crate::features::media_source::media_source_factory::{MediaSourceChoice, MediaSourceFactory};
+use crate::features::media_source::media_source_factory::MediaSourceChoice;
 use crate::features::pipeline::domain::pipeline_config::{ExecutionMode, PipelineConfig};
 use crate::features::pipeline::pipeline_factory::PipelineFactory;
 use crate::features::pipeline::ports::pipeline::Pipeline;
@@ -16,7 +15,7 @@ use crate::shared::domain::video_info::VideoInfo;
 /// El `Detector` se presta para reutilizar el modelo cargado entre videos.
 pub struct PipelineBuilder<'a> {
     execution_mode: Option<ExecutionMode>,
-    media_source: Option<Box<dyn FrameSource>>,
+    media_source: Option<MediaSourceChoice>,
     detector: Option<&'a mut Detector>,
     tracker: Option<Box<dyn Tracker>>,
     subscribers: Vec<TrackerSubscriberChoice>,
@@ -48,9 +47,9 @@ impl<'a> PipelineBuilder<'a> {
         self
     }
 
-    pub fn set_media_source(&mut self, choice: MediaSourceChoice) -> Result<&mut Self, AforaError> {
-        self.media_source = Some(MediaSourceFactory::build(choice)?);
-        Ok(self)
+    pub fn set_media_source(&mut self, choice: MediaSourceChoice) -> &mut Self {
+        self.media_source = Some(choice);
+        self
     }
 
     pub fn set_detector(&mut self, detector: &'a mut Detector) -> &mut Self {

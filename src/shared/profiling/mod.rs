@@ -3,7 +3,7 @@
 //! Sin la feature `profiling` el macro se reduce al bloque, sin costo.
 //!
 //! Solo se registra la muestra: desde que el pipeline llega al frame de inicio
-//! (`reach_frame`) hasta `end_sample`. Cada hilo escribe en su propio buffer.
+//! (`reach_frame`) hasta que llega al frame final o a `end_sample`. Cada hilo escribe en su propio buffer.
 
 #[cfg(feature = "profiling")]
 pub mod report;
@@ -31,6 +31,10 @@ mod recorder {
     static T0: OnceLock<Instant> = OnceLock::new();
     static RECORDING: AtomicBool = AtomicBool::new(false);
     static SAMPLE_START: AtomicU64 = AtomicU64::new(u64::MAX);
+    static SAMPLE_END: AtomicU64 = AtomicU64::new(u64::MAX);
+    /// Instantes (µs) en que la última etapa entró y salió de la muestra; 0 si no ocurrió.
+    static WINDOW_START: AtomicU64 = AtomicU64::new(0);
+    static WINDOW_END: AtomicU64 = AtomicU64::new(0);
     static NEXT_TID: AtomicU32 = AtomicU32::new(1);
     /// Buffers de todos los hilos con su nombre; solo se bloquea al registrar un hilo y al exportar.
     static THREADS: Mutex<Vec<(u32, String, Buffer)>> = Mutex::new(Vec::new());
@@ -69,26 +73,46 @@ mod recorder {
         });
     }
 
-    /// Prepara una muestra que empieza en `start_frame`; descarta lo registrado antes.
-    pub fn begin_sample(start_frame: u64) {
+    /// Prepara una muestra de los frames `[start_frame, end_frame)`; descarta lo registrado antes.
+    pub fn begin_sample(start_frame: u64, end_frame: u64) {
         let _ = now_us();
         RECORDING.store(false, Ordering::Relaxed);
         SAMPLE_START.store(start_frame, Ordering::Relaxed);
+        SAMPLE_END.store(end_frame, Ordering::Relaxed);
+        WINDOW_START.store(0, Ordering::Relaxed);
+        WINDOW_END.store(0, Ordering::Relaxed);
         let _ = take_events();
     }
 
-    /// El pipeline va a procesar desde este frame: si ya es parte de la muestra, se registra.
+    /// La última etapa del pipeline va a procesar este frame: se registra mientras esté
+    /// dentro de la muestra, en todos los hilos.
     #[inline]
     pub fn reach_frame(frame: u64) {
-        if frame >= SAMPLE_START.load(Ordering::Relaxed) {
-            RECORDING.store(true, Ordering::Relaxed);
+        let inside = frame >= SAMPLE_START.load(Ordering::Relaxed) && frame < SAMPLE_END.load(Ordering::Relaxed);
+        if inside != is_recording() {
+            let mark = if inside { &WINDOW_START } else { &WINDOW_END };
+            mark.store(now_us(), Ordering::Relaxed);
+            RECORDING.store(inside, Ordering::Relaxed);
         }
+    }
+
+    /// Intervalo (µs) de la muestra medido en la última etapa del pipeline: de su llegada al
+    /// frame de inicio a su llegada al final (o a `end_sample`). `None` si no empezó.
+    /// Con etapas en hilos, los eventos de otras etapas pueden salirse de él por los bordes.
+    pub fn sample_window() -> Option<(u64, u64)> {
+        let start = WINDOW_START.load(Ordering::Relaxed);
+        let end = match WINDOW_END.load(Ordering::Relaxed) {
+            0 => now_us(),
+            end => end,
+        };
+        (start > 0 && end > start).then_some((start, end))
     }
 
     /// Cierra la muestra y devuelve sus eventos y el nombre de cada hilo.
     pub fn end_sample() -> (Vec<Event>, Vec<(u32, String)>) {
         RECORDING.store(false, Ordering::Relaxed);
         SAMPLE_START.store(u64::MAX, Ordering::Relaxed);
+        SAMPLE_END.store(u64::MAX, Ordering::Relaxed);
         take_events()
     }
 
@@ -157,7 +181,7 @@ mod tests {
 
     #[test]
     fn records_only_inside_the_sample_and_per_thread() {
-        begin_sample(10);
+        begin_sample(10, 20);
         reach_frame(5);
         let _ = crate::stacktrace!("antes", "test", 1 + 1);
         reach_frame(10);
@@ -168,6 +192,10 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+        reach_frame(20);
+        crate::stacktrace!("despues", "test", ());
+        let (t0, t1) = sample_window().unwrap();
+        assert!(t0 < t1);
         let (events, threads) = end_sample();
         assert_eq!(v, 4);
         let mine: Vec<_> = events.iter().filter(|e| e.cat == "test").collect();
