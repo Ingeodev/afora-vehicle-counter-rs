@@ -81,3 +81,63 @@ impl TrackingStage {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::features::tracker::domain::track_ended::TrackEnded;
+    use crate::features::tracker::domain::tracking_output::TrackingOutput;
+
+    struct NoTracks;
+    impl Tracker for NoTracks {
+        fn update(&mut self, _: TrackingInput) -> Result<Vec<TrackingOutput>, AforaError> {
+            Ok(Vec::new())
+        }
+        fn take_ended(&mut self) -> Vec<TrackEnded> {
+            Vec::new()
+        }
+        fn finish(&mut self) -> Vec<TrackEnded> {
+            Vec::new()
+        }
+    }
+
+    /// Cuenta las imágenes publicadas.
+    struct Counting {
+        wants_images: bool,
+        images: Arc<Mutex<usize>>,
+    }
+    impl SubscriberBroadcast for Counting {
+        fn notify(&mut self, input: Arc<TrackingSubscriberInput>) -> Result<(), AforaError> {
+            if matches!(*input, TrackingSubscriberInput::FrameImage(_)) {
+                *self.images.lock().unwrap() += 1;
+            }
+            Ok(())
+        }
+        fn wants_images(&self) -> bool {
+            self.wants_images
+        }
+        fn shutdown(&mut self) -> Result<(), AforaError> {
+            Ok(())
+        }
+    }
+
+    fn images_published(wants_images: bool) -> usize {
+        let images = Arc::new(Mutex::new(0));
+        let broadcaster = Box::new(Counting { wants_images, images: images.clone() });
+        let mut stage = TrackingStage::new(Box::new(NoTracks), broadcaster);
+        for index in 0..3 {
+            let frame = Arc::new(Frame { index, pts: 0, pts_us: index as i64, width: 1, height: 1, data: vec![0; 3] });
+            stage.on_frame(frame, Vec::new()).unwrap();
+        }
+        assert_eq!(stage.finish(Ok(())).unwrap(), 3);
+        *images.lock().unwrap()
+    }
+
+    /// Prueba de la fase 10: sin suscriptor de video no circula ninguna imagen.
+    #[test]
+    fn frame_images_only_circulate_when_a_subscriber_wants_them() {
+        assert_eq!(images_published(false), 0);
+        assert_eq!(images_published(true), 3);
+    }
+}

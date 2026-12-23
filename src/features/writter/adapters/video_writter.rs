@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
-use ab_glyph::FontArc;
 use ffmpeg_next as ffmpeg;
 use ffmpeg::codec;
 use ffmpeg::encoder;
@@ -14,7 +13,7 @@ use image::RgbImage;
 use crate::core::afora_error::AforaError;
 use crate::features::tracker::domain::tracking_output::TrackingOutput;
 use crate::shared::domain::frame::Frame;
-use crate::shared::domain::overlay::{draw_overlays, draw_trail, load_default_font, track_color};
+use crate::shared::domain::overlay::Overlay;
 use crate::stacktrace;
 use ffmpeg::encoder::video::Encoder as OpenedVideoEncoder;
 
@@ -23,13 +22,13 @@ use ffmpeg::encoder::video::Encoder as OpenedVideoEncoder;
 const MAX_TRAIL_POINTS: usize = 450;
 
 pub struct VideoWriter {
-    /// Estela de cada track activo: centro del borde inferior de la caja, el mismo
-    /// punto que guarda el `.aftrk`.
-    trails: BTreeMap<u64, VecDeque<(f32, f32)>>,
+    /// Estela de cada track activo con su última clase: centro del borde inferior de la
+    /// caja, el mismo punto que guarda el `.aftrk`. Vacío si no se dibujan estelas.
+    trails: BTreeMap<u64, (u32, VecDeque<(f32, f32)>)>,
     octx: format::context::Output,
     encoder: OpenedVideoEncoder,
     scaler: ScalingContext,
-    font: FontArc,
+    overlay: Overlay,
     width: u32,
     height: u32,
     frame_index: i64,
@@ -47,6 +46,7 @@ impl VideoWriter {
         height: u32,
         fps: u32,
         crf: u32,
+        overlay: Overlay,
     ) -> Result<Self, AforaError> {
         ffmpeg::init().map_err(|e| AforaError::MediaError(e.to_string()))?;
 
@@ -119,7 +119,7 @@ impl VideoWriter {
             octx,
             encoder: opened_encoder,
             scaler,
-            font: load_default_font()?,
+            overlay,
             width,
             height,
             frame_index: 0,
@@ -145,17 +145,21 @@ impl VideoWriter {
         })?;
 
         stacktrace!("vw_draw_overlays", "video_writer", {
-            for t in tracks {
-                let trail = self.trails.entry(t.id).or_default();
-                if trail.len() == MAX_TRAIL_POINTS {
-                    trail.pop_front();
+            if self.overlay.draws_trajectory() {
+                for t in tracks {
+                    let (class, trail) = self.trails.entry(t.id).or_default();
+                    *class = t.class_id;
+                    if trail.len() == MAX_TRAIL_POINTS {
+                        trail.pop_front();
+                    }
+                    trail.push_back(((t.bbox.x1 + t.bbox.x2) / 2.0, t.bbox.y2));
                 }
-                trail.push_back(((t.bbox.x1 + t.bbox.x2) / 2.0, t.bbox.y2));
+                for (id, (class, trail)) in &self.trails {
+                    let color = self.overlay.color(*id, *class);
+                    self.overlay.draw_trajectory(&mut image, trail.iter().copied(), color);
+                }
             }
-            for (id, trail) in &self.trails {
-                draw_trail(&mut image, trail.iter().copied(), track_color(*id));
-            }
-            draw_overlays(&mut image, tracks, &self.font)
+            self.overlay.draw_tracks(&mut image, tracks)
         });
 
         let rgb_frame = stacktrace!("vw_rgb_to_ffmpeg", "video_writer", {

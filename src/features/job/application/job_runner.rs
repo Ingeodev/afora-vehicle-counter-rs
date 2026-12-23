@@ -207,6 +207,8 @@ impl JobRunner {
                 height,
                 fps,
                 crf: cfg.output.video.crf,
+                visualization: cfg.output.visualization.clone(),
+                labels: cfg.detection.labels.clone(),
             });
             report.outputs.push(output_path);
         }

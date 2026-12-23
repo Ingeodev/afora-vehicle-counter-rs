@@ -5,6 +5,7 @@ use crate::features::tracking_suscribers::adapters::video_writer_subscriber::Vid
 #[cfg(feature = "aftrk")]
 use crate::features::tracking_suscribers::adapters::aftrk_writer_subscriber::{AftrkWriterConfig, AftrkWriterSubscriber};
 use crate::features::tracking_suscribers::ports::tracking_subscriber::TrackingSubscriber;
+use crate::shared::domain::overlay::{Overlay, VisualizationConfig, load_default_font};
 
 pub enum TrackerSubscriberChoice {
     Logger,
@@ -14,6 +15,9 @@ pub enum TrackerSubscriberChoice {
         height: u32,
         fps: u32,
         crf: u32,
+        visualization: VisualizationConfig,
+        /// Nombres de clase del modelo, para las etiquetas y los colores por clase.
+        labels: Vec<String>,
     },
     #[cfg(feature = "aftrk")]
     Aftrk(Box<AftrkWriterConfig>),
@@ -52,9 +56,13 @@ impl TrackerSubscriberFactory {
                 width ,
                 height,
                 fps,
-                crf} => Ok(Box::new(
-                VideoWriterSubscriber::new(output_path, width, height, fps, crf)?
-            )),
+                crf,
+                visualization,
+                labels,
+            } => {
+                let overlay = Overlay::new(visualization, labels, load_default_font()?);
+                Ok(Box::new(VideoWriterSubscriber::new(output_path, width, height, fps, crf, overlay)?))
+            }
             #[cfg(feature = "aftrk")]
             TrackerSubscriberChoice::Aftrk(cfg) => Ok(Box::new(AftrkWriterSubscriber::new(*cfg))),
             

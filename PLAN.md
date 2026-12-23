@@ -109,6 +109,19 @@ output:
   overwrite: false
   video:
     enabled: false                  # true: también genera video etiquetado
+  visualization:                    # qué dibuja el video etiquetado y cómo
+    draw_bbox: true
+    draw_center: false              # punto en el centro de la caja
+    draw_trajectory: true           # estela del centro del borde inferior (el punto del .aftrk)
+    draw_class_label: true
+    label_template: "$id $class"    # variables: $id, $class, $conf
+    label_reference: top_center     # center | top_center | bottom_center | top_left
+    label_anchor: above             # above | below | center
+    label_font_size: s              # xs | s | m | l | xl, relativo a la altura del video
+    label_offset: 4                 # píxeles entre el punto de referencia y la etiqueta
+    trajectory_class_colors: false  # true: color por clase (class_colors); false: por id
+    class_colors: { car: "#4FC3F7", bus: "#FFB300", truck: "#E53935", motorcycle: "#66BB6A", bicycle: "#AB47BC", person: "#FFFFFF" }
+    line_thickness: 3               # grosor de cajas y estelas, 1 a 20
   partial:
     every_video_s: 120              # guardado parcial cada 120 s de video
     max_points: 200000              # o antes, si se acumulan estos puntos

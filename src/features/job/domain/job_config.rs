@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::shared::domain::overlay::VisualizationConfig;
+
 /// Descripción completa de un procesamiento. YAML, JSON y la línea de comandos son tres
 /// formas de llenarla; el resto de la librería solo ve la estructura ya validada.
 ///
@@ -55,6 +57,9 @@ pub struct OutputConfig {
     pub overwrite: bool,
     #[serde(default)]
     pub video: VideoOutputConfig,
+    /// Qué se dibuja en el video etiquetado y cómo (fase 10).
+    #[serde(default)]
+    pub visualization: VisualizationConfig,
     /// Guardado parcial del `.aftrk` (fase 4).
     #[serde(default)]
     pub partial: PartialSaveConfig,

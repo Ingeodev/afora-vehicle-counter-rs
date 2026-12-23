@@ -49,6 +49,7 @@ pub fn validate_job_config(cfg: &JobConfig) -> Result<(), AforaError> {
             errors.push(format!("output.video.crf: {} fuera de rango (0 a 51)", cfg.output.video.crf));
         }
         check_outputs(cfg, &videos, VIDEO_EXT, &mut errors);
+        errors.extend(cfg.output.visualization.validate(&cfg.detection.labels));
     }
     #[cfg(feature = "aftrk")]
     check_outputs(cfg, &videos, AFTRK_EXT, &mut errors);

@@ -6,6 +6,7 @@ use crate::features::tracking_suscribers::domain::tracking_subscriber_input::{Fr
 use crate::features::tracking_suscribers::ports::tracking_subscriber::TrackingSubscriber;
 use crate::features::writter::adapters::video_writter::VideoWriter;
 use crate::shared::domain::frame::Frame;
+use crate::shared::domain::overlay::Overlay;
 use crate::stacktrace;
 
 /// Video etiquetado: dibuja los tracks de cada frame sobre su imagen.
@@ -16,8 +17,15 @@ pub struct VideoWriterSubscriber {
 }
 
 impl VideoWriterSubscriber {
-    pub fn new(output_path: PathBuf, width: u32, height: u32, fps: u32, crf: u32) -> Result<Self, AforaError> {
-        let video_writer = VideoWriter::new(output_path, width, height, fps, crf)?;
+    pub fn new(
+        output_path: PathBuf,
+        width: u32,
+        height: u32,
+        fps: u32,
+        crf: u32,
+        overlay: Overlay,
+    ) -> Result<Self, AforaError> {
+        let video_writer = VideoWriter::new(output_path, width, height, fps, crf, overlay)?;
         Ok(Self { video_writer, pending: None })
     }
 }
