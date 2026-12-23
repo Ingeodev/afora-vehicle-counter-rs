@@ -9,7 +9,9 @@ pub const DETECTED_MIN_IOU: f32 = 0.5;
 
 /// Completa las cajas que entrega un tracker (id, caja, puntaje) con clase y origen.
 /// Si una detección del frame la respalda (IoU >= 0.5), toma su clase y confianza y es
-/// detectada; si no, es predicha y conserva la última clase vista de ese id. Devuelve en
+/// detectada; si varias la respaldan (el NMS por clase deja, por ejemplo, `car` y `truck`
+/// sobre el mismo vehículo), gana la de mayor confianza, no la de mayor IoU. Si ninguna la
+/// respalda, es predicha y conserva la última clase vista de ese id. Devuelve en
 /// orden de id. `last_class` guarda la última clase por id.
 pub fn label_tracks(
     tracks: impl IntoIterator<Item = (u64, BoundingBox, f32)>,
@@ -19,25 +21,24 @@ pub fn label_tracks(
     let mut out: Vec<TrackingOutput> = tracks
         .into_iter()
         .map(|(id, bbox, score)| {
-            let best = detections
+            let overlaps: Vec<(f32, &Detection)> = detections.iter().map(|d| (iou(&bbox, &d.bbox), d)).collect();
+            let backing = overlaps
                 .iter()
-                .map(|d| (iou(&bbox, &d.bbox), d))
-                .max_by(|a, b| a.0.total_cmp(&b.0));
-            match best {
-                Some((i, d)) if i >= DETECTED_MIN_IOU => {
-                    last_class.insert(id, d.class_id);
-                    TrackingOutput { id, bbox, class_id: d.class_id, confidence: d.confidence, predicted: false }
-                }
-                other => {
-                    // Un id sin clase previa nace de una detección; si aun así falta, la más cercana.
-                    let class_id = last_class
-                        .get(&id)
-                        .copied()
-                        .or_else(|| other.filter(|(i, _)| *i > 0.0).map(|(_, d)| d.class_id))
-                        .unwrap_or(0);
-                    TrackingOutput { id, bbox, class_id, confidence: score, predicted: true }
-                }
+                .filter(|(i, _)| *i >= DETECTED_MIN_IOU)
+                .max_by(|a, b| a.1.confidence.total_cmp(&b.1.confidence));
+            if let Some((_, d)) = backing {
+                last_class.insert(id, d.class_id);
+                return TrackingOutput { id, bbox, class_id: d.class_id, confidence: d.confidence, predicted: false };
             }
+            // Un id sin clase previa nace de una detección; si aun así falta, la más cercana.
+            let class_id = last_class
+                .get(&id)
+                .copied()
+                .or_else(|| {
+                    overlaps.iter().filter(|(i, _)| *i > 0.0).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, d)| d.class_id)
+                })
+                .unwrap_or(0);
+            TrackingOutput { id, bbox, class_id, confidence: score, predicted: true }
         })
         .collect();
     out.sort_by_key(|t| t.id);
@@ -64,5 +65,17 @@ mod tests {
         let out = label_tracks([(5, bb(50.0, 50.0, 60.0, 60.0), 0.4), (1, bb(0.0, 0.0, 10.0, 10.0), 0.8)], &dets, &mut last);
         assert_eq!(out.iter().map(|t| t.id).collect::<Vec<_>>(), vec![1, 5]);
         assert_eq!((out[1].class_id, out[1].confidence, out[1].predicted), (2, 0.4, true));
+    }
+
+    #[test]
+    fn among_backing_detections_the_most_confident_wins() {
+        let mut last = BTreeMap::new();
+        // Mismo vehículo: `truck` encaja mejor con la caja del track, pero `car` tiene más puntaje.
+        let dets = [
+            Detection { bbox: bb(0.0, 0.0, 10.0, 10.0), class_id: 7, confidence: 0.29 },
+            Detection { bbox: bb(1.0, 0.0, 11.0, 10.0), class_id: 2, confidence: 0.70 },
+        ];
+        let out = label_tracks([(1, bb(0.0, 0.0, 10.0, 10.0), 0.7)], &dets, &mut last);
+        assert_eq!((out[0].class_id, out[0].confidence), (2, 0.70));
     }
 }
