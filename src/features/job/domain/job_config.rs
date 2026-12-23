@@ -287,9 +287,29 @@ pub struct ProfilingConfig {
     pub description: Option<String>,
     #[serde(default = "default_profiling_dir")]
     pub output_dir: PathBuf,
-    /// Primer frame de la muestra (fase 7).
+    /// Primer frame de la muestra; por defecto, después de 2 lotes de calentamiento.
     #[serde(default)]
     pub start_frame: Option<u64>,
+    /// Columnas del histórico a renombrar, como "viejo=nuevo" (nombres de proceso).
+    #[serde(default)]
+    pub renames: Vec<String>,
+}
+
+impl ProfilingConfig {
+    /// Primer frame de la muestra con el lote dado.
+    pub fn sample_start(&self, batch_size: u32) -> u64 {
+        self.start_frame.unwrap_or(2 * batch_size as u64)
+    }
+
+    /// Renombres como pares (viejo, nuevo); los mal escritos se omiten (los reporta la validación).
+    pub fn rename_pairs(&self) -> Vec<(String, String)> {
+        self.renames
+            .iter()
+            .filter_map(|r| r.split_once('='))
+            .map(|(a, b)| (a.trim().to_string(), b.trim().to_string()))
+            .filter(|(a, b)| !a.is_empty() && !b.is_empty())
+            .collect()
+    }
 }
 
 impl Default for ProfilingConfig {
@@ -299,6 +319,7 @@ impl Default for ProfilingConfig {
             description: None,
             output_dir: default_profiling_dir(),
             start_frame: None,
+            renames: Vec::new(),
         }
     }
 }

@@ -27,6 +27,8 @@ pub const JOB_REPORT_FILE: &str = "job_report.json";
 /// por cada video crea una fuente, un tracker y suscriptores nuevos.
 pub struct JobRunner {
     cfg: JobConfig,
+    /// Nombre del archivo de configuración, para el profiling.
+    config_name: String,
     /// Datos de la ejecución que van a cada `.aftrk`; el hash del modelo se calcula una vez.
     #[cfg(feature = "aftrk")]
     run_info: aftrk::RunInfo,
@@ -40,9 +42,16 @@ impl JobRunner {
         let run_info = run_info(&cfg)?;
         Ok(Self {
             cfg,
+            config_name: String::new(),
             #[cfg(feature = "aftrk")]
             run_info,
         })
+    }
+
+    /// Nombre de la configuración (por ejemplo el archivo sin extensión); va al histórico de profiling.
+    pub fn with_config_name(mut self, name: impl Into<String>) -> Self {
+        self.config_name = name.into();
+        self
     }
 
     /// Procesa todos los videos. Un video que falla queda en el reporte y, con
@@ -56,10 +65,13 @@ impl JobRunner {
         std::fs::create_dir_all(&cfg.output.dir).map_err(|e| {
             AforaError::ConfigurationError(format!("no se pudo crear {}: {e}", cfg.output.dir.display()))
         })?;
+        #[cfg(feature = "profiling")]
         if cfg.profiling.enabled {
-            crate::shared::stacktrace::init(None);
+            // Nombres legibles en la línea de tiempo; si el pool global ya existe, se deja como está.
+            let _ = rayon::ThreadPoolBuilder::new()
+                .thread_name(|i| format!("preprocess-rayon-{i}"))
+                .build_global();
         }
-
         let mut detector = self.build_detector()?;
         let mut reports = Vec::with_capacity(videos.len());
 
@@ -70,10 +82,6 @@ impl JobRunner {
             if stop {
                 break;
             }
-        }
-
-        if cfg.profiling.enabled {
-            self.flush_profiling()?;
         }
 
         let completed = reports.iter().filter(|r| r.status == VideoStatus::Completed).count();
@@ -133,6 +141,7 @@ impl JobRunner {
             elapsed_s: 0.0,
             outputs: vec![],
             warnings: vec![],
+            profiling: None,
         };
 
         match self.run_pipeline(detector, video, &mut report) {
@@ -152,6 +161,8 @@ impl JobRunner {
         let cfg = &self.cfg;
         let info = probe_video(video)?;
         let fps = info.fps_rounded();
+        #[cfg_attr(not(feature = "profiling"), allow(unused_variables))]
+        let fps_fraction = info.fps;
         let (width, height) = (info.width, info.height);
         report.info = Some(info.clone());
 
@@ -161,6 +172,14 @@ impl JobRunner {
             rois: cfg.tracking.rois.clone().unwrap_or_default(),
         };
 
+        // Con profiling se procesan el calentamiento y 5 lotes, y el video termina ahí.
+        let batch = cfg.detection.batch_size;
+        let sample_start = cfg.profiling.sample_start(batch);
+        let max_frames = cfg
+            .profiling
+            .enabled
+            .then(|| i32::try_from(sample_start + 5 * batch as u64).unwrap_or(i32::MAX));
+
         let mut builder = PipelineBuilder::new();
         builder
             .set_execution_mode(match cfg.pipeline.mode {
@@ -169,7 +188,7 @@ impl JobRunner {
                     return Err(AforaError::InvalidConfig(vec!["pipeline.mode: 'staged' no disponible".into()]));
                 }
             })
-            .set_media_source(MediaSourceChoice::Video { path: video.to_path_buf(), max_frames: None })?
+            .set_media_source(MediaSourceChoice::Video { path: video.to_path_buf(), max_frames })?
             .set_detector(detector)
             .set_video_info(info)
             .set_channel_capacity(cfg.pipeline.channel_capacity)
@@ -199,10 +218,70 @@ impl JobRunner {
             report.outputs.push(path);
         }
 
-        let summary = builder.build()?.run()?;
+        #[cfg(feature = "profiling")]
+        if cfg.profiling.enabled {
+            crate::shared::profiling::begin_sample(sample_start);
+        }
+        #[cfg_attr(not(feature = "profiling"), allow(unused_variables))]
+        let run_started = Instant::now();
+        let result = builder.build().and_then(|mut p| p.run());
+        #[cfg(feature = "profiling")]
+        if cfg.profiling.enabled {
+            let (events, threads) = crate::shared::profiling::end_sample();
+            if let Ok(summary) = &result {
+                let sample = SampleCounts {
+                    start_frame: sample_start,
+                    frames: summary.frames.saturating_sub(sample_start),
+                    frames_total: summary.frames,
+                    elapsed_total_s: run_started.elapsed().as_secs_f64(),
+                    fps: fps_fraction,
+                };
+                report.profiling = Some(self.write_profiling(events, &threads, video, sample)?);
+            }
+        }
+        let summary = result?;
         report.frames = summary.frames;
         report.warnings = summary.warnings;
         Ok(())
+    }
+
+    #[cfg(feature = "profiling")]
+    fn write_profiling(
+        &self,
+        events: Vec<crate::shared::profiling::Event>,
+        threads: &[(u32, String)],
+        video: &Path,
+        sample: SampleCounts,
+    ) -> Result<crate::features::job::domain::job_report::ProfilingResult, AforaError> {
+        use crate::shared::profiling::report::{SampleMeta, write_report};
+        let cfg = &self.cfg;
+        let rt = &cfg.detection.runtime;
+        let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let meta = SampleMeta {
+            description: cfg.profiling.description.clone(),
+            config: self.config_name.clone(),
+            backend: crate::features::detector::adapters::runtime_adapters::COMPILED_BACKEND.to_string(),
+            family: crate::features::detector::adapters::postprocessor_adapters::COMPILED_FAMILY.to_string(),
+            model: cfg.detection.model.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+            video: stem(video),
+            batch: cfg.detection.batch_size,
+            start_frame: sample.start_frame,
+            fps: sample.fps,
+            frames: sample.frames,
+            frames_total: sample.frames_total,
+            elapsed_total_s: sample.elapsed_total_s,
+            gpu: if rt.device == Device::Cuda { format!("cuda:{}", rt.device_id) } else { "cpu".into() },
+            renames: cfg.profiling.rename_pairs(),
+        };
+        let r = write_report(events, threads, &meta, &cfg.profiling.output_dir).map_err(|e| {
+            AforaError::OutputError(format!("profiling en {}: {e}", cfg.profiling.output_dir.display()))
+        })?;
+        Ok(crate::features::job::domain::job_report::ProfilingResult {
+            run_dir: r.run_dir,
+            frames: r.frames,
+            speed_x: r.speed_x,
+            history_row: r.history_row,
+        })
     }
 
     #[cfg(feature = "aftrk")]
@@ -233,13 +312,6 @@ impl JobRunner {
         Ok((path, aftrk))
     }
 
-    fn flush_profiling(&self) -> Result<(), AforaError> {
-        let dir = &self.cfg.profiling.output_dir;
-        let csv = dir.join("stacktrace.csv");
-        std::fs::create_dir_all(dir)
-            .and_then(|_| crate::shared::stacktrace::flush_csv(&csv.to_string_lossy()))
-            .map_err(|e| AforaError::ConfigurationError(format!("no se pudo escribir {}: {e}", csv.display())))
-    }
 }
 
 fn kept_classes(cfg: &JobConfig) -> Result<Vec<(u32, &str)>, AforaError> {
@@ -273,6 +345,16 @@ fn run_info(cfg: &JobConfig) -> Result<aftrk::RunInfo, AforaError> {
             .unwrap_or_default(),
         provider: provider.to_string(),
     })
+}
+
+/// Conteos de una muestra de profiling.
+#[cfg(feature = "profiling")]
+struct SampleCounts {
+    start_frame: u64,
+    frames: u64,
+    frames_total: u64,
+    elapsed_total_s: f64,
+    fps: (i32, i32),
 }
 
 /// Escribe a un temporal y lo renombra, para no dejar un reporte a medias si el proceso muere.

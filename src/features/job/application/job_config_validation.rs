@@ -108,6 +108,20 @@ pub fn validate_job_config(cfg: &JobConfig) -> Result<(), AforaError> {
         errors.push("tracking.rois: solo se usan con tracking.algorithm: fast_tracker".into());
     }
 
+    // profiling
+    let prof = &cfg.profiling;
+    if prof.enabled {
+        if !cfg!(feature = "profiling") {
+            errors.push("profiling.enabled: este binario no se compiló con la feature profiling".into());
+        }
+        if cfg.input.path.is_dir() {
+            errors.push("profiling.enabled: la muestra se toma de un solo video; input.path es una carpeta".into());
+        }
+    }
+    if prof.renames.len() != prof.rename_pairs().len() {
+        errors.push("profiling.renames: cada renombre se escribe como \"viejo=nuevo\"".into());
+    }
+
     // pipeline
     if cfg.pipeline.mode == PipelineMode::Staged {
         errors.push("pipeline.mode: 'staged' llega en la fase 8; usa 'sequential'".into());

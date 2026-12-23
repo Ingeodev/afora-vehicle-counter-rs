@@ -6,6 +6,9 @@ edition = "2024"
 [features]
 default = ["onnx", "yolo11", "aftrk"]
 
+# Profiling por eventos (fase 7): sin ella el macro stacktrace! es solo el bloque.
+profiling = []
+
 # Suscriptor AftrkWriter (SQLite). El núcleo compila sin él.
 aftrk = ["dep:aftrk"]
 

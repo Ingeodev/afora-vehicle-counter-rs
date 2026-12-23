@@ -20,20 +20,23 @@ struct SubscriberThread {
 }
 
 impl ThreadedSubscriberBroadcaster {
-    /// `builders`: cómo construir cada suscriptor (dentro de su hilo) y si necesita imágenes.
-    pub fn new(builders: Vec<(SubscriberBuilder, bool)>, capacity: usize) -> Self {
+    /// `builders`: cómo construir cada suscriptor (dentro de su hilo), si necesita imágenes
+    /// y el nombre de su hilo.
+    pub fn new(builders: Vec<(SubscriberBuilder, bool, &'static str)>, capacity: usize) -> Self {
         let subscribers = builders
             .into_iter()
-            .map(|(builder, wants_images)| {
+            .map(|(builder, wants_images, name)| {
                 let (tx, rx) = bounded::<Arc<TrackingSubscriberInput>>(capacity.max(1));
-                let handle = std::thread::spawn(move || -> Result<(), AforaError> {
+                // Igual que `std::thread::spawn`, que también entra en pánico si el SO no crea el hilo.
+                #[allow(clippy::expect_used)]
+                let handle = std::thread::Builder::new().name(name.into()).spawn(move || -> Result<(), AforaError> {
                     // Se construye dentro del hilo: el suscriptor no necesita ser Send.
                     let mut subscriber = builder()?;
                     while let Ok(event) = rx.recv() {
                         subscriber.notify_event(event)?;
                     }
                     Ok(())
-                });
+                }).expect("no se pudo crear el hilo del suscriptor");
                 SubscriberThread { sender: Some(tx), handle: Some(handle), wants_images }
             })
             .collect();

@@ -1,6 +1,6 @@
 # Corrida de prueba: ppyoloe_s_cuda
 # Ejecutar desde la raíz de afora_vc, compilando con las features indicadas:
-#   cargo run --release --no-default-features --features "cuda,ppyoloe,aftrk" -- run --config bench/configs/ppyoloe_s_cuda.yaml
+#   cargo run --release --no-default-features --features "cuda,ppyoloe,aftrk,profiling" -- run --config bench/configs/ppyoloe_s_cuda.yaml
 version: 1
 
 input:
@@ -37,6 +37,5 @@ profiling:
   enabled: true
   description: "ppyoloe_s_cuda base"
   output_dir: ./bench/profiling   # runs/<fecha>_<config>/ y history.csv
-  start_frame: 0
 
 on_error: stop

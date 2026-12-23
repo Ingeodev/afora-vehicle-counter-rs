@@ -31,6 +31,18 @@ pub struct VideoReport {
     pub elapsed_s: f64,
     pub outputs: Vec<PathBuf>,
     pub warnings: Vec<String>,
+    /// Resultado de la muestra de profiling, si estaba activo.
+    pub profiling: Option<ProfilingResult>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProfilingResult {
+    pub run_dir: PathBuf,
+    pub frames: u64,
+    /// Segundos de video por segundo real.
+    pub speed_x: f64,
+    /// Si se agregó una fila al histórico (requiere descripción).
+    pub history_row: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

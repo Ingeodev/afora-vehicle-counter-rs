@@ -56,6 +56,12 @@ struct JobArgs {
     /// Atajo de profiling.description.
     #[arg(long)]
     profile_desc: Option<String>,
+    /// Atajo de profiling.start_frame.
+    #[arg(long)]
+    profile_start: Option<u64>,
+    /// Renombra una columna del histórico de profiling, como viejo=nuevo. Se puede repetir.
+    #[arg(long = "profile-rename", value_name = "VIEJO=NUEVO")]
+    profile_renames: Vec<String>,
     /// Cambio puntual, por ejemplo --set detection.batch_size=8. Se puede repetir.
     #[arg(long = "set", value_name = "CLAVE=VALOR")]
     sets: Vec<String>,
@@ -66,7 +72,9 @@ impl JobArgs {
         let path = |p: &PathBuf| Value::from(p.to_string_lossy().into_owned());
         // Los atajos se insertan como texto sin interpretar, para que una ruta como "123" no
         // se lea como número; --set sí interpreta su valor como YAML.
-        let shortcuts: [(&str, Option<Value>); 7] = [
+        let renames = (!self.profile_renames.is_empty())
+            .then(|| Value::Array(self.profile_renames.iter().cloned().map(Value::from).collect()));
+        let shortcuts: [(&str, Option<Value>); 9] = [
             ("input.path", self.input.as_ref().map(path)),
             ("output.dir", self.output.as_ref().map(path)),
             ("detection.model", self.model.as_ref().map(path)),
@@ -74,6 +82,8 @@ impl JobArgs {
             ("output.video.enabled", self.video.then_some(Value::from(true))),
             ("profiling.enabled", self.profile.then_some(Value::from(true))),
             ("profiling.description", self.profile_desc.clone().map(Value::from)),
+            ("profiling.start_frame", self.profile_start.map(Value::from)),
+            ("profiling.renames", renames),
         ];
 
         let mut overrides: Vec<ConfigOverride> = shortcuts
@@ -94,6 +104,10 @@ fn main() -> ExitCode {
         Command::Run(args) => args
             .load()
             .and_then(JobRunner::new)
+            .map(|runner| {
+                let name = args.config.as_deref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned());
+                runner.with_config_name(name.unwrap_or_default())
+            })
             .and_then(|runner| runner.run())
             .and_then(|report| {
                 print_summary(&report);
@@ -138,6 +152,15 @@ fn print_summary(report: &JobReport) {
         }
         for warning in &video.warnings {
             eprintln!("      aviso: {warning}");
+        }
+        if let Some(p) = &video.profiling {
+            eprintln!(
+                "      profiling: {} frames a {:.2}x tiempo real en {}{}",
+                p.frames,
+                p.speed_x,
+                p.run_dir.display(),
+                if p.history_row { " (fila agregada al histórico)" } else { " (sin descripción: no se agregó fila al histórico)" }
+            );
         }
     }
     eprintln!(

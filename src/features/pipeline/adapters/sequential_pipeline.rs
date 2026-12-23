@@ -42,13 +42,18 @@ impl<'a> SequentialPipeline<'a> {
     fn process(&mut self, frames: &mut u64) -> Result<(), AforaError> {
         self.publish(TrackingSubscriberInput::StreamStarted(self.video_info.clone()))?;
         let wants_images = self.broadcaster.wants_images();
+        let mut next_index = 0u64;
 
         loop {
+            crate::shared::profiling::reach_frame(next_index);
             let batch_size = self.detector.preprocessor.batch_size().max(1) as usize;
             let mut batch = Vec::with_capacity(batch_size);
             while batch.len() < batch_size {
-                match stacktrace!("get_frame", "pipeline", self.media_source.next()) {
-                    Some(frame) => batch.push(Arc::new(frame?)),
+                match stacktrace!("get_frame", "pipeline", frame = next_index, self.media_source.next()) {
+                    Some(frame) => {
+                        next_index += 1;
+                        batch.push(Arc::new(frame?));
+                    }
                     None => break,
                 }
             }
@@ -56,15 +61,18 @@ impl<'a> SequentialPipeline<'a> {
                 return Ok(());
             }
 
-            let detections_batch = stacktrace!("detection", "pipeline", self.detector.detect(batch.clone()))?;
+            let first = batch[0].index;
+            let detections_batch =
+                stacktrace!("detection", "pipeline", frame = first, self.detector.detect(batch.clone()))?;
 
             for (frame, detections) in batch.into_iter().zip(detections_batch) {
-                let tracks = stacktrace!("tracking", "pipeline", {
+                let index = frame.index;
+                let tracks = stacktrace!("tracking", "pipeline", frame = index, {
                     self.tracker.update(TrackingInput { frame: frame.clone(), detections })
                 })?;
                 *frames += 1;
 
-                stacktrace!("broadcast_frame", "pipeline", {
+                stacktrace!("broadcast_frame", "pipeline", frame = index, {
                     self.publish(TrackingSubscriberInput::FrameTracks(Arc::new(FrameTracks {
                         frame_index: frame.index,
                         pts_us: frame.pts_us,

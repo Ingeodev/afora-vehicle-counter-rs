@@ -41,7 +41,7 @@ Todas generan `.aftrk` y video etiquetado, usan modo `sequential` y guardado par
 Ejecutar desde la raíz de `afora_vc`:
 
 ```bash
-cargo run --release --no-default-features --features "cuda,yolo11,aftrk" -- run --config bench/configs/yolo11s_cuda.yaml
+cargo run --release --no-default-features --features "cuda,yolo11,aftrk,profiling" -- run --config bench/configs/yolo11s_cuda.yaml
 ```
 
 ## Salidas

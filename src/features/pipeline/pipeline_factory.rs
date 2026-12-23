@@ -34,11 +34,11 @@ impl PipelineFactory {
         subscriber_choices: Vec<TrackerSubscriberChoice>,
         capacity: usize,
     ) -> ThreadedSubscriberBroadcaster {
-        let builders: Vec<(SubscriberBuilder, bool)> = subscriber_choices
+        let builders: Vec<(SubscriberBuilder, bool, &'static str)> = subscriber_choices
             .into_iter()
-            .map(|choice| -> (SubscriberBuilder, bool) {
-                let wants_images = choice.wants_images();
-                (Box::new(move || TrackerSubscriberFactory::build(choice)), wants_images)
+            .map(|choice| -> (SubscriberBuilder, bool, &'static str) {
+                let (wants_images, name) = (choice.wants_images(), choice.name());
+                (Box::new(move || TrackerSubscriberFactory::build(choice)), wants_images, name)
             })
             .collect();
 

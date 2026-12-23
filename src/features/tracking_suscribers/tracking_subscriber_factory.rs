@@ -24,6 +24,16 @@ impl TrackerSubscriberChoice {
     pub fn wants_images(&self) -> bool {
         matches!(self, TrackerSubscriberChoice::VideoWriter { .. })
     }
+
+    /// Nombre del hilo del suscriptor (se ve en el profiling).
+    pub fn name(&self) -> &'static str {
+        match self {
+            TrackerSubscriberChoice::Logger => "sub-logger",
+            TrackerSubscriberChoice::VideoWriter { .. } => "sub-video",
+            #[cfg(feature = "aftrk")]
+            TrackerSubscriberChoice::Aftrk(_) => "sub-aftrk",
+        }
+    }
 }
 
 pub struct TrackerSubscriberFactory;
