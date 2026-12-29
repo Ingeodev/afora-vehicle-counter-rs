@@ -43,9 +43,11 @@ mod recorder {
         static LOCAL: OnceCell<(u32, Buffer)> = const { OnceCell::new() };
     }
 
+    /// Nunca 0: en las marcas de la ventana 0 significa "no ocurrió", y el reloj empieza
+    /// en la primera lectura, que puede ser la propia marca.
     #[inline]
     pub fn now_us() -> u64 {
-        T0.get_or_init(Instant::now).elapsed().as_micros() as u64
+        T0.get_or_init(Instant::now).elapsed().as_micros() as u64 + 1
     }
 
     #[inline]
