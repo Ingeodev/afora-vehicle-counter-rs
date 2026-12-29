@@ -8,16 +8,47 @@ use crate::features::detector::ports::inference_runtime::{InferenceRuntime, Infe
 use crate::features::detector::ports::postprocessor::{Postprocessor, PostprocessorConfig};
 use crate::features::detector::ports::preprocessor::{Preprocessor, PreprocessorConfig};
 use crate::features::detector::ports::model_family::ModelFamily;
+use crate::features::detector::ports::tensor_output::TensorOutput;
 use crate::shared::domain::frame::Frame;
 use crate::stacktrace;
 
 pub struct Detector {
     pub(crate) preprocessor: PreprocessorImpl,
     runtime: RuntimeImpl,
-    postprocessor: PostprocessorImpl,
-    /// Ids de clase que se conservan; `None` conserva todas.
-    kept_classes: Option<Vec<u32>>,
+    finisher: DetectionFinisher,
     input_side: u32,
+}
+
+/// Salida cruda de la inferencia de un lote, pendiente de postproceso.
+pub struct Inferred {
+    output: TensorOutput,
+    /// Frames reales del lote, sin el relleno.
+    real_len: usize,
+    original_size: (u32, u32),
+}
+
+/// Postproceso de un lote inferido: decodifica las cajas, descarta el relleno y filtra
+/// las clases. Va aparte del `Detector` para correr en otro hilo que la inferencia.
+#[derive(Clone)]
+pub struct DetectionFinisher {
+    postprocessor: Arc<PostprocessorImpl>,
+    /// Ids de clase que se conservan; `None` conserva todas.
+    kept_classes: Option<Arc<[u32]>>,
+}
+
+impl DetectionFinisher {
+    pub fn finish(&self, inferred: Inferred) -> Result<Vec<Vec<Detection>>, AforaError> {
+        let mut detections = stacktrace!("detection_postprocessing", "detect",
+            self.postprocessor.postprocess(inferred.output, inferred.original_size)
+        )?;
+        detections.truncate(inferred.real_len);
+        if let Some(kept) = &self.kept_classes {
+            for d in &mut detections {
+                d.retain(|det| kept.contains(&det.class_id));
+            }
+        }
+        Ok(detections)
+    }
 }
 
 impl Detector {
@@ -67,20 +98,30 @@ impl Detector {
         Ok(Self {
             preprocessor,
             runtime,
-            postprocessor,
-            kept_classes: None,
+            finisher: DetectionFinisher { postprocessor: Arc::new(postprocessor), kept_classes: None },
             input_side,
         })
     }
 
     /// Conserva solo las detecciones de estas clases (ids del modelo).
     pub fn set_kept_classes(&mut self, kept: Option<Vec<u32>>) {
-        self.kept_classes = kept;
+        self.finisher.kept_classes = kept.map(Into::into);
+    }
+
+    /// Postproceso que completa lo que devuelve `infer`, para usarlo desde otro hilo.
+    pub fn finisher(&self) -> DetectionFinisher {
+        self.finisher.clone()
     }
 
     /// Detecta sobre un lote de frames y devuelve una lista de detecciones por frame,
     /// en el mismo orden. Acepta lotes más chicos que el del modelo (el último de un video).
-    pub fn detect(&mut self, mut frames: Vec<Arc<Frame>>) -> Result<Vec<Vec<Detection>>, AforaError> {
+    pub fn detect(&mut self, frames: Vec<Arc<Frame>>) -> Result<Vec<Vec<Detection>>, AforaError> {
+        let inferred = self.infer(frames)?;
+        self.finisher.finish(inferred)
+    }
+
+    /// Preprocesa e infiere un lote; el postproceso queda para `DetectionFinisher::finish`.
+    pub fn infer(&mut self, mut frames: Vec<Arc<Frame>>) -> Result<Inferred, AforaError> {
         if frames.is_empty() {
             return Err(AforaError::PreprocessError(
                 "El batch está vacío".into(),
@@ -98,16 +139,7 @@ impl Detector {
             self.runtime.run(&image, &extra)
         )?;
 
-        let mut detections = stacktrace!("detection_postprocessing", "detect",
-            self.postprocessor.postprocess(output, frames[0].original_size())
-        )?;
-        detections.truncate(real_len);
-        if let Some(kept) = &self.kept_classes {
-            for d in &mut detections {
-                d.retain(|det| kept.contains(&det.class_id));
-            }
-        }
-        Ok(detections)
+        Ok(Inferred { output, real_len, original_size: frames[0].original_size() })
     }
 }
 

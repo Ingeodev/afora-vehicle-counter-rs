@@ -3,8 +3,7 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread;
 
 use crate::core::afora_error::AforaError;
-use crate::features::detector::application::detector::Detector;
-use crate::features::detector::domain::detection::Detection;
+use crate::features::detector::application::detector::{DetectionFinisher, Detector, Inferred};
 use crate::features::detector::ports::preprocessor::Preprocessor;
 use crate::features::media_source::media_source_factory::{MediaSourceChoice, MediaSourceFactory};
 use crate::features::pipeline::adapters::tracking_stage::TrackingStage;
@@ -14,7 +13,7 @@ use crate::shared::domain::video_info::VideoInfo;
 use crate::stacktrace;
 
 type Batch = Vec<Arc<Frame>>;
-type Detected = (Batch, Vec<Vec<Detection>>);
+type Detected = (Batch, Inferred);
 
 /// Lotes en espera entre dos etapas. Con 0 (cita) cada etapa entrega su lote cuando la
 /// siguiente lo toma: igual de rápido en CPU que con 1 y con un lote menos de frames
@@ -22,12 +21,12 @@ type Detected = (Batch, Vec<Vec<Detection>>);
 const QUEUE_BATCHES: usize = 0;
 
 /// Pipeline por etapas: un hilo lector (decodificación y RGB), un hilo detector
-/// (preprocesado con rayon, inferencia y postproceso) y el tracking con la publicación en
+/// (preprocesado con rayon e inferencia) y el postproceso, el tracking y la publicación en
 /// el hilo que llama a `run`, unidos por canales con límite. La lectura del lote siguiente
-/// se solapa con la inferencia del actual.
+/// y el postproceso del anterior se solapan con la inferencia del actual.
 ///
 /// shortcut: preprocesado e inferencia comparten hilo; separarlos si el profiling en GPU
-/// muestra el preprocesado en el camino crítico.
+/// sigue mostrando el preprocesado en el camino crítico.
 pub struct StagedPipeline<'a> {
     media_source: MediaSourceChoice,
     detector: &'a mut Detector,
@@ -54,6 +53,7 @@ impl<'a> StagedPipeline<'a> {
         let (to_detector, from_reader) = sync_channel(QUEUE_BATCHES);
         let (to_tracking, from_detector) = sync_channel(QUEUE_BATCHES);
         let choice = self.media_source.clone();
+        let finisher = self.detector.finisher();
         let detector = &mut *self.detector;
         let stage = &mut self.stage;
 
@@ -73,7 +73,7 @@ impl<'a> StagedPipeline<'a> {
             };
             // Al volver (fin o error) se suelta `from_detector`: el detector y luego el lector
             // ven su canal cerrado y terminan.
-            let result = track_batches(stage, from_detector);
+            let result = track_batches(stage, &finisher, from_detector);
             // Un pánico del lector se propaga como el de cualquier hilo del scope.
             let warnings = reader.join().unwrap_or_default();
             (result, warnings)
@@ -121,8 +121,8 @@ fn detect_batches(
     for batch in input {
         let detected = batch.and_then(|batch| {
             let first = batch[0].index;
-            let detections = stacktrace!("detection", "pipeline", frame = first, detector.detect(batch.clone()))?;
-            Ok((batch, detections))
+            let inferred = stacktrace!("detection", "pipeline", frame = first, detector.infer(batch.clone()))?;
+            Ok((batch, inferred))
         });
         let failed = detected.is_err();
         if out.send(detected).is_err() || failed {
@@ -131,9 +131,14 @@ fn detect_batches(
     }
 }
 
-fn track_batches(stage: &mut TrackingStage, input: Receiver<Result<Detected, AforaError>>) -> Result<(), AforaError> {
+fn track_batches(
+    stage: &mut TrackingStage,
+    finisher: &DetectionFinisher,
+    input: Receiver<Result<Detected, AforaError>>,
+) -> Result<(), AforaError> {
     for detected in input {
-        let (batch, detections) = detected?;
+        let (batch, inferred) = detected?;
+        let detections = finisher.finish(inferred)?;
         for (frame, detections) in batch.into_iter().zip(detections) {
             // La muestra del profiling se ancla en la última etapa: empieza cuando el tracking
             // llega al frame de inicio, con las etapas anteriores ya trabajando por delante.
