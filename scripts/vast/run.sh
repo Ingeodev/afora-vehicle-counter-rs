@@ -2,9 +2,10 @@
 # Ciclo completo en Vast.ai (fase 11 de PLAN-v2.md): enciende o crea la instancia, sube código,
 # modelo y video, compila con CUDA, mide una muestra con profiling, procesa el video completo
 # y descarga todo a bench/vast/<fecha>_<config>/. Al terminar (o si falla) detiene la instancia,
-# salvo --keep.
+# salvo --keep. Con varios --input, la muestra usa el primero y luego se procesan todos a la
+# vez en la misma GPU (un proceso por video), para medir el rendimiento conjunto.
 #
-# uso: scripts/vast/run.sh --config bench/configs/ppyoloe_s_cuda.yaml --input video.mp4 \
+# uso: scripts/vast/run.sh --config bench/configs/ppyoloe_s_cuda.yaml --input video.mp4 [--input otro.mp4 ...] \
 #        [--desc "descripción"] [--keep] [-- --set clave=valor ...]
 set -euo pipefail
 
@@ -12,11 +13,11 @@ VAST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=vast.sh
 source "$VAST_DIR/vast.sh"
 
-CONFIG="" INPUT="" DESC="" KEEP=0 EXTRA=()
+CONFIG="" INPUTS=() DESC="" KEEP=0 EXTRA=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --config) CONFIG="$2"; shift 2 ;;
-    --input) INPUT="$2"; shift 2 ;;
+    --input) INPUTS+=("$2"); shift 2 ;;
     --desc) DESC="$2"; shift 2 ;;
     --keep) KEEP=1; shift ;;
     --) shift; EXTRA=("$@"); break ;;
@@ -24,7 +25,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ -f "$CONFIG" ]] || die "falta --config (archivo existente)"
-[[ -f "$INPUT" ]] || die "falta --input (video existente)"
+[[ ${#INPUTS[@]} -gt 0 ]] || die "falta --input (video existente)"
+for f in "${INPUTS[@]}"; do [[ -f "$f" ]] || die "no existe el video $f"; done
 
 CONFIG_REL="$(realpath --relative-to="$ROOT" "$CONFIG")"
 FAMILY="$(sed -n 's/^[[:space:]]*family:[[:space:]]*\([a-z0-9_]*\).*/\1/p' "$CONFIG" | head -1)"
@@ -36,7 +38,9 @@ DESC="${DESC:-$CFG_NAME vast}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 R="$VAST_REMOTE/results/${STAMP}_$CFG_NAME"
 LOCAL_OUT="$ROOT/bench/vast/${STAMP}_$CFG_NAME"
-VIDEO="$VAST_REMOTE/videos/$(basename "$INPUT")"
+VIDEOS=(); for f in "${INPUTS[@]}"; do VIDEOS+=("$VAST_REMOTE/videos/$(basename "$f")"); done
+VIDEO="${VIDEOS[0]}"
+VIDEOS_Q="$(printf '%q ' "${VIDEOS[@]}")"
 EXTRA_Q=""; [[ ${#EXTRA[@]} -gt 0 ]] && EXTRA_Q="$(printf '%q ' "${EXTRA[@]}")"
 
 # Las conexiones a Vast se cortan a veces; rsync --partial retoma donde quedó.
@@ -60,7 +64,8 @@ retry rsync -az --partial --delete -e "$RSH" --exclude /target --exclude /bench/
 retry rsync -az --partial --delete -e "$RSH" --exclude /target "$ROOT/../aftrk/" "$DEST/aftrk/"
 retry rsync -az --partial --relative -e "$RSH" "$ROOT/./$MODEL" "$DEST/afora_vc/"
 remote mkdir -p "$VAST_REMOTE/videos" "$R/profiling"
-retry rsync -az --partial -e "$RSH" "$INPUT" "$DEST/videos/"
+# --copy-links: un enlace local se sube como el video al que apunta.
+retry rsync -az --partial --copy-links -e "$RSH" "${INPUTS[@]}" "$DEST/videos/"
 
 # El histórico viaja a la instancia, recibe la fila nueva y vuelve.
 HIST="$ROOT/bench/profiling/history.csv"
@@ -82,9 +87,12 @@ export LD_LIBRARY_PATH=\$PWD/target/release:\${LD_LIBRARY_PATH:-}
 { nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
   nvcc --version | tail -1; lscpu | grep 'Model name'; echo "vCPU: \$(nproc)"
   ffmpeg -hide_banner -hwaccels; } > $R/env.txt 2>&1
-# ffmpeg cae a CPU sin fallar si NVDEC no inicia: se exige -hwaccel_output_format cuda.
-if ffmpeg -v error -hwaccel cuda -hwaccel_output_format cuda -i $VIDEO -t 2 -f null - 2>>$R/env.txt; then echo "NVDEC: ok" >> $R/env.txt
-else echo "NVDEC: falla" >> $R/env.txt; fi
+# ffmpeg cae a CPU sin fallar si NVDEC no inicia (p. ej. sin la capacidad video en el
+# contenedor): el aviso "Failed setup for format cuda" es lo que lo delata.
+# -nostdin: si no, ffmpeg se come el resto de este script, que llega por la entrada de bash -s.
+ffmpeg -nostdin -v warning -hwaccel cuda -hwaccel_output_format cuda -i $VIDEO -t 2 -f null - > $R/nvdec.txt 2>&1 || true
+cat $R/nvdec.txt >> $R/env.txt
+if grep -qiE 'failed setup|no cuda-capable' $R/nvdec.txt; then echo "NVDEC: falla" >> $R/env.txt; else echo "NVDEC: ok" >> $R/env.txt; fi
 grep -E 'NVDEC|^NVIDIA|RTX|L4|A5000' $R/env.txt || true
 nvidia-smi dmon -s um -o T > $R/gpu_dmon.txt 2>&1 & DMON=\$!
 trap 'kill \$DMON 2>/dev/null || true' EXIT
@@ -92,10 +100,25 @@ echo "-- muestra de profiling"
 \$BIN run --config $CONFIG_REL --input $VIDEO --output $R/profiling_output --profile \
   --profile-desc "$DESC" --set profiling.output_dir=$R/profiling $EXTRA_Q 2>&1 \
   | tee $R/profiling.log | { grep -E '^(OK|FALL)|profiling:|[Ee]rror' || true; }
+if [[ ${#VIDEOS[@]} == 1 ]]; then
 echo "-- video completo"
 /usr/bin/time -f "tiempo total: %e s, RSS máx: %M KB" \$BIN run --config $CONFIG_REL --input $VIDEO \
   --output $R/output --set profiling.enabled=false $EXTRA_Q 2>&1 \
   | tee $R/full.log | { grep -E '^(OK|FALL)|tiempo total|[Ee]rror' || true; }
+else
+echo "-- ${#VIDEOS[@]} videos en paralelo"
+T0=\$(date +%s%N); PIDS=()
+for V in $VIDEOS_Q; do
+  NAME=\$(basename "\$V" .mp4)
+  /usr/bin/time -f "tiempo \$NAME: %e s, RSS máx: %M KB" \$BIN run --config $CONFIG_REL --input "\$V" \
+    --output $R/output/"\$NAME" --set profiling.enabled=false $EXTRA_Q > $R/full_"\$NAME".log 2>&1 &
+  PIDS+=(\$!)
+done
+FAIL=0; for P in "\${PIDS[@]}"; do wait "\$P" || FAIL=1; done
+echo "tiempo total en paralelo: \$(( (\$(date +%s%N) - T0) / 1000000 )) ms"
+grep -hE '^(OK|FALL)|^tiempo|[Ee]rror' $R/full_*.log || true
+[[ \$FAIL == 0 ]]
+fi
 REMOTE
 
 echo "== descarga"
