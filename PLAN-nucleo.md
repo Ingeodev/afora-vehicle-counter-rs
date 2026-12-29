@@ -25,7 +25,9 @@ Cambios respecto a lo previsto, por ser más simples con el mismo resultado:
 - **NVDEC sin `cfg`.** Solo usa la API de FFmpeg; se activa si `input.nvdec` y el backend lo declara (`BackendInfo.nvdec`).
 - **Un crate ONNX para CPU y CUDA.** Comparten `OnnxRuntime`; CUDA es una feature. El código propio de CUDA (kernels, NV12 a tensor) irá en `afora-cuda`.
 - **aftrk sigue como feature del núcleo.** No depende del entorno.
-- **Pendiente:** mover `detection.runtime.tensorrt` a una sección por backend (A5), CI (F4) y la equivalencia CUDA en Vast (F5).
+- **F4 parcial:** `scripts/check_all.sh` corre la matriz (núcleo limpio, pruebas CPU por familia, CUDA compilado, RK3588 si hay librga). Falta la CI.
+- **F5 hecha en la 3090 (29-12-2026):** con `bench/barridos/equivalencia.txt`, los tracks de base (CUDA f32), warm_trt y trt son idénticos a los del cribado anterior a la migración. Tiempo de proceso (mediana de 3): base 20,1 s (antes 21,1 s), trt 17,4 s (antes 17,4 s).
+- **Pendiente:** mover `detection.runtime.tensorrt` a una sección por backend (A5), CI, y verificar `afora-rknn` en la placa (no compila en x86 sin librga).
 
 ## 1. Estado actual: dónde se filtra el backend al código común
 
