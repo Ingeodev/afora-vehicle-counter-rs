@@ -66,14 +66,33 @@ La librería ofrece la misma interfaz para todos: `Engine::start(fuente, plano)`
 
 ### Rendimiento en GPU
 
-Medido en CPU el 28 de diciembre de 2026 con el clip de 1 minuto (HEVC 1440p, 15 fps): decodificar en un hilo, como hace hoy `VideoSource`, da 3.3x tiempo real; con 4 hilos, 10x; con todos los núcleos, 14x. En GPU, la decodificación es el primer cuello de botella. Orden de ataque:
+Todas las cifras son de una RTX 3090 en Vast.ai (16 vCPU EPYC 7452, 1 NVDEC), con PP-YOLOE+ s, lote 16, pipeline por etapas, sin video etiquetado y el video de cámara de 30 minutos (HEVC 2560x1440, 15 fps, 27016 frames). El `.aftrk` de cada paso es idéntico byte a byte al de referencia (381812 líneas de puntos, 3735 tracks); el clip de 1 minuto se usa solo para precisión porque decodifica más lento que el de cámara.
 
-1. Decodificación multihilo en CPU.
-2. NVDEC copiando cada frame a la CPU; NVENC para el video etiquetado.
-3. `Frame` en memoria del acelerador, preprocesado con un kernel CUDA e inferencia sin copias (IoBinding). El mismo cambio de `Frame` sirve para pasar buffers DMA de MPP a RGA en la RK3588.
-4. TensorRT en FP16 como proveedor dentro de ONNX Runtime, con caché del motor por tipo de GPU.
+| Paso | Tiempo de 30 min | Velocidad | Qué limitaba después |
+| --- | --- | --- | --- |
+| Base: secuencial, decodificación en 1 hilo, con video etiquetado (clip de 1 min) | — | 1.5x | Decodificación |
+| Decodificación con todos los hilos (`set_threading`) | 560 s | 3.2x | Detector: copias de tensores |
+| Tensores f32 sin copias, posproceso en el hilo de tracking, memoria fijada e IoBinding | 193 s | 9.3x | Detector: salidas y copias de memoria |
+| Salidas fijadas reutilizadas y etapa propia de preprocesado | 167 s | 10.8x | Detector (89 ms por lote) |
+| Pool de búferes f32 grandes | 164 s | 11.0x | Lector (5.7 ms por frame) |
+| Conversión YUV→RGB en 8 franjas paralelas, sin copia | ~115 s (estimado) | ~15.6x (muestra) | CPU |
+| 2 videos en paralelo, un proceso por video | 181 s por 60 min | 19.9x conjunto | CPU (GPU al 64%) |
+| 3 videos en paralelo | 281 s por 90 min | 19.2x conjunto | CPU (GPU al 63%) |
 
-Proyección (sin medir en GPU todavía): 3–4x hoy, 6–8x con el paso 1, 10–15x con el paso 2, 20x o más con el paso 3.
+Lo aprendido:
+
+- **glibc y los búferes grandes:** todo bloque de más de 32 MB se sirve con `mmap` y se devuelve al sistema al liberarlo, así que el lote de entrada (78 MB) y el de salida (43 MB) pagaban fallos de página en cada lote (~25 ms). El umbral no sube de 32 MB: hay que reutilizar los búferes (`shared::utilities::f32_pool`).
+- **Copias a la GPU:** desde memoria normal, ONNX Runtime pasa por un búfer intermedio (~30 ms por lote). Con memoria fijada (`CUDA_PINNED`) e IoBinding va por DMA. Las salidas también van a búferes fijados propios, reservados una vez por tamaño de lote.
+- **La inferencia no era el límite:** `ort_run` cuesta 35 ms por lote de 16 (2.2 ms por frame) y la GPU estaba al 32% con un video. Lo caro eran las copias y la memoria alrededor.
+- **Con un solo video, el límite es la CPU:** decodificar HEVC 1440p cuesta ~10 ms de CPU por frame y el redimensionado bicúbico a 640, otros ~5 ms. Por eso 3 videos no rinden más que 2 en 16 vCPU.
+- **NVDEC en Vast:** el host de las pruebas da al contenedor `NVIDIA_DRIVER_CAPABILITIES=compute,utility` aunque se pida `video` (Vast no guardó la variable), y su driver 610.57.04 tiene un fallo conocido con NVDEC en hosts de varias GPU. FFmpeg cae entonces a CPU sin fallar; `run.sh` ahora lo reporta como `NVDEC: falla`.
+
+Orden de ataque que sigue:
+
+1. NVDEC funcionando (otro host o una plantilla de Vast que respete la capacidad `video`): libera la mayor parte de la CPU y debería permitir 3 o más videos en paralelo.
+2. Medir en GPU la entrada u8 (20 MB por lote en vez de 78 MB) y TensorRT en FP16; ya están implementados.
+3. Preprocesado en GPU (fase 13), que quita el redimensionado de la CPU.
+4. Escalar a la resolución del modelo al decodificar: es lo más barato en CPU, pero cambia las detecciones y exige comparar con tolerancia.
 
 ## Fases
 
@@ -122,23 +141,33 @@ scripts/vast/run.sh --config bench/configs/ppyoloe_s_cuda.yaml \
 
 ### 12. Línea base en CUDA y lectura del video
 
-- Primera fila del histórico en GPU con el código actual (PP-YOLOE+ s, lote 8, por etapas).
-- Decodificación multihilo en `VideoSource`; medir en CPU y en GPU.
-- Fuente con NVDEC (feature propia) que copia cada frame a la CPU; el resto del pipeline no cambia.
-- NVENC para el video etiquetado.
-- *Prueba:* velocidad mayor que la línea base en cada paso, una fila del histórico por cambio y el `.aftrk` igual al de la línea base.
+**Estado (29 de diciembre de 2026):** hecho, salvo NVDEC funcionando en un host y NVENC. Ver la tabla de *Rendimiento en GPU*.
+
+- [x] Primera fila del histórico en GPU con el código anterior (1.5x con el clip de 1 minuto).
+- [x] Decodificación multihilo en `VideoSource`.
+- [x] Pipeline por etapas de 4 hilos: lector → preprocesado → detector (solo inferencia) → tracking (posproceso, tracking y publicación), con canales de capacidad 0.
+- [x] Tensores f32 sin pasar por bytes (`TensorData`), memoria fijada e IoBinding en CUDA, salidas fijadas reutilizadas y pool de búferes grandes.
+- [x] Conversión YUV→RGB por franjas paralelas escribiendo directo en el `Frame` (`media_source::adapters::yuv_to_rgb`), probada igual a la conversión entera.
+- [x] NVDEC con la feature `cuda`: decodifica en la GPU y baja NV12, que se separa por franjas al mismo YUV que entrega la CPU. Si NVDEC no inicia, sigue en CPU con todos los hilos. **No probado en GPU:** el host de las pruebas no expone NVDEC al contenedor.
+- [x] `run.sh` con varios `--input`: después de la muestra procesa todos a la vez en la misma GPU, un proceso por video.
+- [ ] NVDEC medido en un host que lo exponga.
+- [ ] NVENC para el video etiquetado (hoy el escritor limita a ~24 ms por frame cuando está activo).
+- *Prueba:* velocidad mayor que la línea base en cada paso, una fila del histórico por cambio y el `.aftrk` igual al de la línea base. Cumplida en cada paso medido.
 
 ### 13. Todo en GPU
 
+- [x] Inferencia con IoBinding de ONNX Runtime (adelantado a la fase 12).
+- [x] Entrada u8 NHWC: `scripts/models/u8_input.py` deriva un modelo que normaliza dentro del grafo con la misma tabla que `PreprocessSpec::lut`; el runtime detecta la entrada u8. Salidas y `.aftrk` idénticos al modelo f32 en CPU. Sin medir en GPU.
 - `Frame` puede vivir en memoria del acelerador (diseño compartido con la RK3588 para buffers DMA de MPP a RGA).
 - Preprocesado CUDA: escalado, NV12 a RGB y normalización directo al tensor del modelo (crate `cudarc`).
-- Inferencia sin copias con IoBinding de ONNX Runtime.
+- Que el preprocesado escriba directo en el búfer fijado (hoy se copia: ~7 ms por lote en f32, ~2 ms en u8).
 - Los suscriptores que piden imágenes las bajan de la GPU o dibujan allí y codifican con NVENC.
 - *Prueba:* mismas detecciones que el camino por CPU (comparación con tolerancia) y velocidad mayor que la fase 12.
 
 ### 14. TensorRT
 
-- TensorRT como proveedor de ONNX Runtime, en FP16, con caché del motor por tipo de GPU.
+- [x] TensorRT como proveedor de ONNX Runtime: `detection.runtime.tensorrt: { fp16, cache_dir }` con `device: cuda`. Perfil de formas de lote 1 a `batch_size` leído del modelo y caché del motor en `trt_cache/` junto al modelo. `setup.sh` instala TensorRT 10.9 para CUDA 12.8. Configuración de prueba: `bench/configs/ppyoloe_s_trt_fp16.yaml`.
+- [ ] Medir en GPU: velocidad y diferencias de FP16 contra la referencia.
 - *Prueba:* la referencia de Paddle (fase 5) sigue coincidiendo dentro de la tolerancia y la inferencia es más rápida que con CUDA.
 
 ### 15. Paquete de modelo y tres momentos de decisión
