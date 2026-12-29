@@ -1,0 +1,6 @@
+# Preprocesado en GPU con el mismo escalado que la CPU (cúbico de OpenCV para PP-YOLOE).
+gpu|bench/configs/ppyoloe_s_cuda.yaml|2|--set detection.gpu_preprocess=true
+gpu_n3|bench/configs/ppyoloe_s_cuda.yaml|3|--set detection.gpu_preprocess=true
+gpu_trt_n3|bench/configs/ppyoloe_s_trt_fp16_f32.yaml|3|--set detection.gpu_preprocess=true
+gpu_trt_n4|bench/configs/ppyoloe_s_trt_fp16_f32.yaml|4|--set detection.gpu_preprocess=true
+trt_f32|bench/configs/ppyoloe_s_trt_fp16_f32.yaml|2|

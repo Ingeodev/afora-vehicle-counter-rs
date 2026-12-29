@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use afora_core::core::afora_error::AforaError;
-use afora_core::features::detector::domain::preprocess_spec::{PreprocessSpec, ResizeMode};
+use afora_core::features::detector::domain::preprocess_spec::{PreprocessSpec, ResizeFilter, ResizeMode};
 use afora_core::features::detector::ports::preprocessor::{Preprocessor, PreprocessorConfig};
 use afora_core::features::detector::ports::tensor_base::{TensorDType, TensorData, TensorLayout, TensorSpec};
 use afora_core::features::detector::ports::tensor_input::TensorInput;
@@ -19,6 +19,8 @@ pub struct CudaPreprocessor {
     spec: PreprocessSpec,
     batch: i64,
     side: u32,
+    /// Núcleo de escalado de `nv12_a_tensor`.
+    filter: i32,
 }
 
 impl CudaPreprocessor {
@@ -30,7 +32,15 @@ impl CudaPreprocessor {
                 t.dtype, t.layout
             )));
         }
-        Ok(Self { gpu, spec: config.family, batch: t.shape[0], side: t.shape[2] as u32 })
+        let filter = match config.family.filter {
+            ResizeFilter::Bilinear => 0,
+            ResizeFilter::Cubic => 1,
+            ResizeFilter::Linear => 2,
+            ResizeFilter::Nearest => {
+                return Err(AforaError::PreprocessError("detection.gpu_preprocess: el filtro Nearest no está en la GPU".into()));
+            }
+        };
+        Ok(Self { gpu, spec: config.family, batch: t.shape[0], side: t.shape[2] as u32, filter })
     }
 }
 
@@ -66,7 +76,7 @@ impl Preprocessor for CudaPreprocessor {
                 let mut launch = stream.launch_builder(&self.gpu.kernel);
                 launch
                     .arg(&img.buf).arg(&pitch).arg(&sw).arg(&sh).arg(&full).arg(&planar)
-                    .arg(&mut dst).arg(&side_i).arg(&new_w).arg(&new_h).arg(&pad_x).arg(&pad_y)
+                    .arg(&mut dst).arg(&side_i).arg(&new_w).arg(&new_h).arg(&pad_x).arg(&pad_y).arg(&self.filter)
                     .arg(&m0).arg(&m1).arg(&m2).arg(&s0).arg(&s1).arg(&s2);
                 // SAFETY: los argumentos coinciden en orden y tipo con `nv12_a_tensor`, y
                 // `dst` cubre exactamente los 3 * side * side valores que escribe.
@@ -97,6 +107,7 @@ mod tests {
     use afora_core::features::detector::domain::preprocess_fallback::PreprocessFallbackPolicy;
     use afora_core::features::detector::domain::preprocess_spec::ResizeFilter;
     use afora_core::features::media_source::domain::device_frames::{DeviceFrameMapper, Yuv420, Yuv420Planes};
+    use afora_core::features::detector::adapters::preprocessor_adapters::cpu::CPUPreprocessor;
     use cudarc::driver::DevicePtr;
 
     use crate::gpu::NvdecMapper;
@@ -115,54 +126,28 @@ mod tests {
         ((x * 5 + y * 11 + if v { 37 } else { 0 }) % 200 + 20) as u8
     }
 
-    /// Misma cuenta que `nv12_a_tensor`, leyendo los planos con funciones.
-    fn reference(full: bool, side: usize, lb: &LetterboxTransform, spec: &PreprocessSpec) -> Vec<f32> {
-        let (sw, sh) = (W as i32, H as i32);
-        let (new_w, new_h) = (lb.new_width as i32, lb.new_height as i32);
-        let (pad_x, pad_y) = (lb.pad_x.round() as i32, lb.pad_y.round() as i32);
-        let plane = side * side;
-        let mut out = vec![0f32; 3 * plane];
-        for y in 0..side as i32 {
-            for x in 0..side as i32 {
-                let (mut r, mut g, mut b) = (114f32, 114f32, 114f32);
-                let (lx, ly) = (x - pad_x, y - pad_y);
-                if lx >= 0 && ly >= 0 && lx < new_w && ly < new_h {
-                    let (fx, fy) = (sw as f32 / new_w as f32, sh as f32 / new_h as f32);
-                    let (nx, ny) = ((fx.ceil() as i32).max(1), (fy.ceil() as i32).max(1));
-                    let (mut yy, mut uu, mut vv) = (0f32, 0f32, 0f32);
-                    for j in 0..ny {
-                        let sy = (sh - 1).min(((ly as f32 + (j as f32 + 0.5) / ny as f32) * fy) as i32) as usize;
-                        for i in 0..nx {
-                            let sx = (sw - 1).min(((lx as f32 + (i as f32 + 0.5) / nx as f32) * fx) as i32) as usize;
-                            yy += luma(sx, sy) as f32;
-                            uu += chroma(sx >> 1, sy >> 1, false) as f32;
-                            vv += chroma(sx >> 1, sy >> 1, true) as f32;
-                        }
-                    }
-                    let n = (nx * ny) as f32;
-                    yy /= n;
-                    uu = uu / n - 128.0;
-                    vv = vv / n - 128.0;
-                    if !full {
-                        yy = 1.164383 * (yy - 16.0);
-                        uu *= 1.138393;
-                        vv *= 1.138393;
-                    }
-                    r = (yy + 1.402 * vv).clamp(0.0, 255.0);
-                    g = (yy - 0.344136 * uu - 0.714136 * vv).clamp(0.0, 255.0);
-                    b = (yy + 1.772 * uu).clamp(0.0, 255.0);
+    /// RGB24 de los planos con la conversión del kernel: el frame que recibiría la CPU.
+    fn rgb(full: bool) -> Vec<u8> {
+        let u8c = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+        let mut out = Vec::with_capacity(W * H * 3);
+        for y in 0..H {
+            for x in 0..W {
+                let mut yy = luma(x, y) as f32;
+                let mut uu = chroma(x >> 1, y >> 1, false) as f32 - 128.0;
+                let mut vv = chroma(x >> 1, y >> 1, true) as f32 - 128.0;
+                if !full {
+                    yy = 1.164383 * (yy - 16.0);
+                    uu *= 1.138393;
+                    vv *= 1.138393;
                 }
-                let o = y as usize * side + x as usize;
-                out[o] = (r / 255.0 - spec.mean[0]) / spec.std[0];
-                out[plane + o] = (g / 255.0 - spec.mean[1]) / spec.std[1];
-                out[2 * plane + o] = (b / 255.0 - spec.mean[2]) / spec.std[2];
+                out.extend([u8c(yy + 1.402 * vv), u8c(yy - 0.344136 * uu - 0.714136 * vv), u8c(yy + 1.772 * uu)]);
             }
         }
         out
     }
 
     #[test]
-    fn kernel_matches_reference_for_nv12_and_i420() {
+    fn kernel_matches_cpu_preprocessor_for_nv12_and_i420() {
         let gpu = match Gpu::new(0) {
             Ok(g) => g,
             Err(e) => return eprintln!("omitida, sin CUDA: {e}"),
@@ -190,28 +175,31 @@ mod tests {
         let (base, _) = surface.device_ptr(&gpu.stream);
         let mapper = NvdecMapper { gpu: gpu.clone() };
         let side = 64usize;
+        // Bilinear + letterbox es YOLO11; Cubic + stretch, PP-YOLOE (con ImageNet, PicoDet).
         let cases = [
-            ("nv12", ResizeMode::Letterbox, false, [0.0; 3], [1.0; 3]),
-            ("i420", ResizeMode::Stretch, true, [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
-            ("i420", ResizeMode::Letterbox, false, [0.0; 3], [1.0; 3]),
+            ("nv12", ResizeMode::Letterbox, ResizeFilter::Bilinear, false, [0.0; 3], [1.0; 3]),
+            ("nv12", ResizeMode::Stretch, ResizeFilter::Cubic, false, [0.0; 3], [1.0; 3]),
+            ("i420", ResizeMode::Stretch, ResizeFilter::Cubic, true, [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
+            ("i420", ResizeMode::Letterbox, ResizeFilter::Bilinear, false, [0.0; 3], [1.0; 3]),
+            ("i420", ResizeMode::Stretch, ResizeFilter::Linear, false, [0.0; 3], [1.0; 3]),
         ];
-        for (layout, resize, full, mean, std) in cases {
+        for (layout, resize, filter, full, mean, std) in cases {
             let planes = match layout {
                 "nv12" => Yuv420Planes::Nv12Device { y: base, uv: base + (SP * H) as u64, pitch_y: SP, pitch_uv: SP },
                 _ => Yuv420Planes::I420Host { y: (&y_plane, W), u: (&u, CW), v: (&v, CW) },
             };
             let image = mapper.map(&Yuv420 { planes, width: W as u32, height: H as u32, full_range: full }).unwrap();
             let frame = Arc::new(Frame { index: 0, pts: 0, pts_us: 0, width: W as u32, height: H as u32, data: vec![], device: Some(image) });
-            let spec = PreprocessSpec { resize, filter: ResizeFilter::Bilinear, mean, std };
-            let pre = CudaPreprocessor::new(gpu.clone(), PreprocessorConfig {
+            let spec = PreprocessSpec { resize, filter, mean, std };
+            let config = |on_device| PreprocessorConfig {
                 fallback: PreprocessFallbackPolicy::Error("prueba".into()),
                 target_spec: Arc::new(TensorSpec::new(vec![2, 3, side as i64, side as i64], TensorDType::F32, TensorLayout::Nchw)),
                 family: spec,
                 filter: None,
-                on_device: true,
-            })
-            .unwrap();
-            let input = pre.preprocess(vec![frame.clone(), frame]).unwrap();
+                on_device,
+            };
+            let pre = CudaPreprocessor::new(gpu.clone(), config(true)).unwrap();
+            let input = pre.preprocess(vec![frame.clone(), frame.clone()]).unwrap();
             assert_eq!(input.spec.shape, vec![2, 3, side as i64, side as i64]);
             let TensorData::Device(buf) = &input.data else { panic!("el tensor debe quedar en la GPU") };
             let mut got = vec![0f32; 2 * 3 * side * side];
@@ -221,15 +209,15 @@ mod tests {
                     .result()
                     .unwrap()
             };
-            let lb = match resize {
-                ResizeMode::Letterbox => LetterboxTransform::new((W as u32, H as u32), side as u32),
-                ResizeMode::Stretch => LetterboxTransform::stretch(side as u32),
-            };
-            let want = reference(full, side, &lb, &spec);
-            for (k, frame_out) in got.chunks(3 * side * side).enumerate() {
-                let worst = frame_out.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
-                assert!(worst < 1e-3, "{layout} {resize:?} frame {k}: diferencia máxima {worst}");
-            }
+            let cpu_frame = Arc::new(Frame { data: rgb(full), device: None, ..(*frame).clone() });
+            let cpu = CPUPreprocessor::create(config(false)).preprocess(vec![cpu_frame.clone(), cpu_frame]).unwrap();
+            let want = cpu.data.as_f32();
+            // El kernel redondea en flotante y la CPU en punto fijo: a lo sumo un nivel de u8.
+            let tol = 1.01 / 255.0 / std.iter().cloned().fold(1.0f32, f32::min);
+            let worst = got.iter().zip(want.iter()).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            let off = got.iter().zip(want.iter()).filter(|(a, b)| (*a - *b).abs() > 1e-4).count();
+            eprintln!("{layout} {resize:?} {filter:?}: máxima {worst}, {off} de {} valores distintos", got.len());
+            assert!(worst <= tol, "{layout} {resize:?} {filter:?}: diferencia máxima {worst} > {tol}");
         }
     }
 }
