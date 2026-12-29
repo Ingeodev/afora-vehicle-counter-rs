@@ -1,0 +1,6 @@
+# TensorRT FP16 con el modelo f32 (el de u8 no sirve para el preprocesado en GPU) y preprocesado en la GPU.
+calentar|bench/configs/ppyoloe_s_trt_fp16_f32.yaml|1|--set detection.gpu_preprocess=true
+gpu_trt|bench/configs/ppyoloe_s_trt_fp16_f32.yaml|2|--set detection.gpu_preprocess=true
+gpu_trt_n3|bench/configs/ppyoloe_s_trt_fp16_f32.yaml|3|--set detection.gpu_preprocess=true
+gpu_trt_n4|bench/configs/ppyoloe_s_trt_fp16_f32.yaml|4|--set detection.gpu_preprocess=true
+gpu_again|bench/configs/ppyoloe_s_cuda.yaml|3|--set detection.gpu_preprocess=true
