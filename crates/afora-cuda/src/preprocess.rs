@@ -10,9 +10,9 @@ use afora_core::shared::utilities::letterbox_transform::LetterboxTransform;
 use afora_core::stacktrace;
 use cudarc::driver::{LaunchConfig, PushKernelArg};
 
-use crate::gpu::{Gpu, GpuNv12, GpuTensor, cuda_err};
+use crate::gpu::{Gpu, GpuTensor, GpuYuv, cuda_err};
 
-/// Lleva un lote de frames NV12 que ya están en la GPU al tensor f32 NCHW del modelo, con
+/// Lleva un lote de frames YUV que ya están en la GPU al tensor f32 NCHW del modelo, con
 /// un lanzamiento del kernel por frame, y lo entrega en la GPU.
 pub struct CudaPreprocessor {
     gpu: Arc<Gpu>,
@@ -52,19 +52,20 @@ impl Preprocessor for CudaPreprocessor {
                 let img = frame
                     .device
                     .as_ref()
-                    .and_then(|d| d.as_any().downcast_ref::<GpuNv12>())
+                    .and_then(|d| d.as_any().downcast_ref::<GpuYuv>())
                     .ok_or_else(|| AforaError::PreprocessError("detection.gpu_preprocess: el frame no está en la GPU".into()))?;
                 let lb = match self.spec.resize {
                     ResizeMode::Letterbox => LetterboxTransform::new(frame.original_size(), self.side),
                     ResizeMode::Stretch => LetterboxTransform::stretch(self.side),
                 };
-                let (pitch, sw, sh, full) = (img.pitch as i32, img.width as i32, img.height as i32, img.full_range as i32);
+                let (pitch, sw, sh) = (img.pitch as i32, img.width as i32, img.height as i32);
+                let (full, planar) = (img.full_range as i32, img.planar as i32);
                 let (new_w, new_h) = (lb.new_width as i32, lb.new_height as i32);
                 let (pad_x, pad_y) = (lb.pad_x.round() as i32, lb.pad_y.round() as i32);
                 let mut dst = out.slice_mut(i * per_frame..(i + 1) * per_frame);
                 let mut launch = stream.launch_builder(&self.gpu.kernel);
                 launch
-                    .arg(&img.buf).arg(&pitch).arg(&sw).arg(&sh).arg(&full)
+                    .arg(&img.buf).arg(&pitch).arg(&sw).arg(&sh).arg(&full).arg(&planar)
                     .arg(&mut dst).arg(&side_i).arg(&new_w).arg(&new_h).arg(&pad_x).arg(&pad_y)
                     .arg(&m0).arg(&m1).arg(&m2).arg(&s0).arg(&s1).arg(&s2);
                 // SAFETY: los argumentos coinciden en orden y tipo con `nv12_a_tensor`, y
@@ -95,31 +96,27 @@ mod tests {
     use super::*;
     use afora_core::features::detector::domain::preprocess_fallback::PreprocessFallbackPolicy;
     use afora_core::features::detector::domain::preprocess_spec::ResizeFilter;
-    use afora_core::features::media_source::domain::device_frames::{DeviceFrameMapper, Nv12Planes};
+    use afora_core::features::media_source::domain::device_frames::{DeviceFrameMapper, Yuv420, Yuv420Planes};
     use cudarc::driver::DevicePtr;
 
     use crate::gpu::NvdecMapper;
 
+    /// Ancho impar a propósito: ejercita el pitch par y la croma redondeada hacia arriba.
     const W: usize = 203;
     const H: usize = 122;
+    const CW: usize = W.div_ceil(2);
+    const CH: usize = H.div_ceil(2);
 
-    fn nv12() -> Vec<u8> {
-        let mut v = vec![0u8; W * H + W * H.div_ceil(2)];
-        for y in 0..H {
-            for x in 0..W {
-                v[y * W + x] = ((x * 7 + y * 3) % 220 + 16) as u8;
-            }
-        }
-        for y in 0..H.div_ceil(2) {
-            for x in 0..W {
-                v[W * H + y * W + x] = ((x * 5 + y * 11) % 200 + 20) as u8;
-            }
-        }
-        v
+    fn luma(x: usize, y: usize) -> u8 {
+        ((x * 7 + y * 3) % 220 + 16) as u8
     }
 
-    /// Misma cuenta que `nv12_a_tensor`, en la CPU.
-    fn reference(src: &[u8], pitch: usize, full: bool, side: usize, lb: &LetterboxTransform, spec: &PreprocessSpec) -> Vec<f32> {
+    fn chroma(x: usize, y: usize, v: bool) -> u8 {
+        ((x * 5 + y * 11 + if v { 37 } else { 0 }) % 200 + 20) as u8
+    }
+
+    /// Misma cuenta que `nv12_a_tensor`, leyendo los planos con funciones.
+    fn reference(full: bool, side: usize, lb: &LetterboxTransform, spec: &PreprocessSpec) -> Vec<f32> {
         let (sw, sh) = (W as i32, H as i32);
         let (new_w, new_h) = (lb.new_width as i32, lb.new_height as i32);
         let (pad_x, pad_y) = (lb.pad_x.round() as i32, lb.pad_y.round() as i32);
@@ -137,10 +134,9 @@ mod tests {
                         let sy = (sh - 1).min(((ly as f32 + (j as f32 + 0.5) / ny as f32) * fy) as i32) as usize;
                         for i in 0..nx {
                             let sx = (sw - 1).min(((lx as f32 + (i as f32 + 0.5) / nx as f32) * fx) as i32) as usize;
-                            yy += src[sy * pitch + sx] as f32;
-                            let c = pitch * H + (sy >> 1) * pitch + (sx & !1);
-                            uu += src[c] as f32;
-                            vv += src[c + 1] as f32;
+                            yy += luma(sx, sy) as f32;
+                            uu += chroma(sx >> 1, sy >> 1, false) as f32;
+                            vv += chroma(sx >> 1, sy >> 1, true) as f32;
                         }
                     }
                     let n = (nx * ny) as f32;
@@ -166,31 +162,45 @@ mod tests {
     }
 
     #[test]
-    fn kernel_matches_reference_for_letterbox_and_stretch() {
+    fn kernel_matches_reference_for_nv12_and_i420() {
         let gpu = match Gpu::new(0) {
             Ok(g) => g,
             Err(e) => return eprintln!("omitida, sin CUDA: {e}"),
         };
-        let host = nv12();
-        let surface = gpu.stream.clone_htod(&host).unwrap();
+        // "Superficie de NVDEC": NV12 con pitch alineado (par y mayor que el ancho), como las reales.
+        const SP: usize = 256;
+        let mut nv12 = vec![0u8; SP * H + SP * CH];
+        let mut y_plane = vec![0u8; W * H];
+        let (mut u, mut v) = (vec![0u8; CW * CH], vec![0u8; CW * CH]);
+        for y in 0..H {
+            for x in 0..W {
+                nv12[y * SP + x] = luma(x, y);
+                y_plane[y * W + x] = luma(x, y);
+            }
+        }
+        for y in 0..CH {
+            for x in 0..CW {
+                nv12[SP * H + y * SP + 2 * x] = chroma(x, y, false);
+                nv12[SP * H + y * SP + 2 * x + 1] = chroma(x, y, true);
+                u[y * CW + x] = chroma(x, y, false);
+                v[y * CW + x] = chroma(x, y, true);
+            }
+        }
+        let surface = gpu.stream.clone_htod(&nv12).unwrap();
         let (base, _) = surface.device_ptr(&gpu.stream);
         let mapper = NvdecMapper { gpu: gpu.clone() };
         let side = 64usize;
         let cases = [
-            (ResizeMode::Letterbox, false, [0.0; 3], [1.0; 3]),
-            (ResizeMode::Stretch, true, [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
+            ("nv12", ResizeMode::Letterbox, false, [0.0; 3], [1.0; 3]),
+            ("i420", ResizeMode::Stretch, true, [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
+            ("i420", ResizeMode::Letterbox, false, [0.0; 3], [1.0; 3]),
         ];
-        for (resize, full, mean, std) in cases {
-            let planes = Nv12Planes {
-                y: base,
-                uv: base + (W * H) as u64,
-                pitch_y: W,
-                pitch_uv: W,
-                width: W as u32,
-                height: H as u32,
-                full_range: full,
+        for (layout, resize, full, mean, std) in cases {
+            let planes = match layout {
+                "nv12" => Yuv420Planes::Nv12Device { y: base, uv: base + (SP * H) as u64, pitch_y: SP, pitch_uv: SP },
+                _ => Yuv420Planes::I420Host { y: (&y_plane, W), u: (&u, CW), v: (&v, CW) },
             };
-            let image = mapper.map(&planes).unwrap();
+            let image = mapper.map(&Yuv420 { planes, width: W as u32, height: H as u32, full_range: full }).unwrap();
             let frame = Arc::new(Frame { index: 0, pts: 0, pts_us: 0, width: W as u32, height: H as u32, data: vec![], device: Some(image) });
             let spec = PreprocessSpec { resize, filter: ResizeFilter::Bilinear, mean, std };
             let pre = CudaPreprocessor::new(gpu.clone(), PreprocessorConfig {
@@ -215,20 +225,10 @@ mod tests {
                 ResizeMode::Letterbox => LetterboxTransform::new((W as u32, H as u32), side as u32),
                 ResizeMode::Stretch => LetterboxTransform::stretch(side as u32),
             };
-            // La croma de la "superficie" está pegada a la luma con pitch W; el mapper la
-            // compacta con pitch par, que es el que usa la referencia.
-            let pitch = (W + 1) & !1;
-            let mut compact = vec![0u8; pitch * (H + H.div_ceil(2))];
-            for y in 0..H {
-                compact[y * pitch..y * pitch + W].copy_from_slice(&host[y * W..y * W + W]);
-            }
-            for y in 0..H.div_ceil(2) {
-                compact[pitch * H + y * pitch..pitch * H + y * pitch + W].copy_from_slice(&host[W * H + y * W..W * H + y * W + W]);
-            }
-            let want = reference(&compact, pitch, full, side, &lb, &spec);
+            let want = reference(full, side, &lb, &spec);
             for (k, frame_out) in got.chunks(3 * side * side).enumerate() {
                 let worst = frame_out.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
-                assert!(worst < 1e-3, "{resize:?} frame {k}: diferencia máxima {worst}");
+                assert!(worst < 1e-3, "{layout} {resize:?} frame {k}: diferencia máxima {worst}");
             }
         }
     }

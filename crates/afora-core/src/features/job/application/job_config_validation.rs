@@ -144,12 +144,12 @@ pub fn validate_job_config(cfg: &JobConfig, platform: &Platform) -> Result<(), A
     if errors.is_empty() { Ok(()) } else { Err(AforaError::InvalidConfig(errors)) }
 }
 
-/// El preprocesado en la GPU necesita NVDEC y CUDA, y no deja imágenes en la CPU.
+/// El preprocesado en la GPU necesita CUDA y no deja imágenes en la CPU. Con NVDEC el frame
+/// no pasa nunca por la CPU; sin él se decodifica en CPU y se sube en YUV.
 fn gpu_preprocess_errors(cfg: &JobConfig, info: &BackendInfo) -> Vec<String> {
     let mut errors = Vec::new();
     let mut need = |ok: bool, msg: &str| if !ok { errors.push(format!("detection.gpu_preprocess: {msg}")) };
     need(info.gpu_preprocess, &format!("el backend {} no preprocesa en la GPU", info.name));
-    need(cfg.input.nvdec, "requiere input.nvdec: true");
     need(cfg.detection.runtime.device == Device::Cuda, "requiere detection.runtime.device: cuda");
     // shortcut: afora-cuda preprocesa en el dispositivo 0; pasarle device_id con varias GPU.
     need(cfg.detection.runtime.device_id == 0, "por ahora solo con detection.runtime.device_id: 0");
@@ -383,8 +383,8 @@ mod tests {
         assert!(errors_on(&cfg, &platform(true)).is_empty());
         assert_eq!(errors_on(&cfg, &platform(false)).len(), 2, "sin GPU ni CUDA");
         cfg.output.video.enabled = true;
-        cfg.input.nvdec = false;
-        assert_eq!(errors_on(&cfg, &platform(true)).len(), 2, "video etiquetado y sin NVDEC");
+        cfg.detection.runtime.device_id = 1;
+        assert_eq!(errors_on(&cfg, &platform(true)).len(), 2, "video etiquetado y otro dispositivo");
     }
 
     #[test]

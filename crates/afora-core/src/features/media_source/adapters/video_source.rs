@@ -9,7 +9,7 @@ use ffmpeg::util::frame::video::Video as FfmpegVideoFrame;
 
 use crate::core::afora_error::AforaError;
 use crate::features::media_source::adapters::yuv_to_rgb::{BandConverter, Interleaved, Planes};
-use crate::features::media_source::domain::device_frames::{DeviceFrameMapper, Nv12Planes};
+use crate::features::media_source::domain::device_frames::{DeviceFrameMapper, Yuv420, Yuv420Planes};
 use std::sync::Arc;
 use crate::features::media_source::domain::frame_source::FrameSource;
 use crate::shared::domain::frame::Frame;
@@ -164,8 +164,8 @@ impl VideoSource {
             }
             let (data, device) = match &self.device {
                 Some(mapper) => {
-                    let planes = nv12_planes(&decoded)?;
-                    (Vec::new(), Some(stacktrace!("nvdec_map", "media", mapper.map(&planes))?))
+                    let frame = yuv420(&decoded)?;
+                    (Vec::new(), Some(stacktrace!("device_map", "media", mapper.map(&frame))?))
                 }
                 None => (self.to_rgb(&decoded)?, None),
             };
@@ -214,13 +214,25 @@ impl VideoSource {
     }
 }
 
-/// Planos de un frame de NVDEC en la GPU. Falla si el frame quedó en la CPU (NVDEC no
-/// inició) o no es NV12 de 8 bits (p. ej. HEVC de 10 bits, que llega como P010).
-fn nv12_planes(frame: &FfmpegVideoFrame) -> Result<Nv12Planes, AforaError> {
+/// Planos de un frame decodificado: NV12 en la GPU si vino de NVDEC, I420 en la CPU si no.
+/// Falla con otros formatos (p. ej. HEVC de 10 bits, que llega como P010).
+fn yuv420(frame: &FfmpegVideoFrame) -> Result<Yuv420<'_>, AforaError> {
+    let (width, height) = (frame.width(), frame.height());
     if frame.format() != Pixel::CUDA {
-        return Err(AforaError::MediaError(
-            "detection.gpu_preprocess: NVDEC no inició y el frame quedó en la CPU".into(),
-        ));
+        let full_range = frame.format() == Pixel::YUVJ420P || frame.color_range() == ffmpeg::util::color::Range::JPEG;
+        if !matches!(frame.format(), Pixel::YUV420P | Pixel::YUVJ420P) {
+            return Err(AforaError::MediaError(format!(
+                "detection.gpu_preprocess: solo YUV 4:2:0 de 8 bits; el decodificador entrega {:?}",
+                frame.format()
+            )));
+        }
+        let plane = |p: usize| (frame.data(p), frame.stride(p));
+        return Ok(Yuv420 {
+            planes: Yuv420Planes::I420Host { y: plane(0), u: plane(1), v: plane(2) },
+            width,
+            height,
+            full_range,
+        });
     }
     // SAFETY: un frame CUDA de FFmpeg trae hw_frames_ctx con su AVHWFramesContext, y en
     // data[0] y data[1] los punteros de dispositivo de Y y UV; aquí solo se leen.
@@ -233,13 +245,15 @@ fn nv12_planes(frame: &FfmpegVideoFrame) -> Result<Nv12Planes, AforaError> {
                 (*frames_ctx).sw_format
             )));
         }
-        Ok(Nv12Planes {
-            y: (*raw).data[0] as u64,
-            uv: (*raw).data[1] as u64,
-            pitch_y: (*raw).linesize[0] as usize,
-            pitch_uv: (*raw).linesize[1] as usize,
-            width: frame.width(),
-            height: frame.height(),
+        Ok(Yuv420 {
+            planes: Yuv420Planes::Nv12Device {
+                y: (*raw).data[0] as u64,
+                uv: (*raw).data[1] as u64,
+                pitch_y: (*raw).linesize[0] as usize,
+                pitch_uv: (*raw).linesize[1] as usize,
+            },
+            width,
+            height,
             full_range: frame.color_range() == ffmpeg::util::color::Range::JPEG,
         })
     }

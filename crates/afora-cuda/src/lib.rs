@@ -1,5 +1,6 @@
 //! Backend CUDA de afora: ONNX Runtime con CUDA y TensorRT (de `afora-onnx`) y, con
-//! `detection.gpu_preprocess`, frames de NVDEC que se preprocesan en la GPU sin pasar por la CPU.
+//! `detection.gpu_preprocess`, frames que se preprocesan en la GPU: los de NVDEC sin pasar por
+//! la CPU y los del decodificador por software subidos en YUV.
 
 mod gpu;
 mod preprocess;
@@ -14,7 +15,7 @@ use afora_core::features::detector::ports::preprocessor::{Preprocessor, Preproce
 use afora_core::features::media_source::domain::device_frames::DeviceFrameMapper;
 use afora_onnx::OnnxBackend;
 
-pub use gpu::{GpuNv12, GpuTensor, NvdecMapper};
+pub use gpu::{GpuTensor, GpuYuv, NvdecMapper};
 pub use preprocess::CudaPreprocessor;
 
 /// shortcut: el preprocesado en GPU usa el dispositivo 0 (la validación exige device_id 0);

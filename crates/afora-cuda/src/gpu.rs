@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use afora_core::core::afora_error::AforaError;
 use afora_core::features::detector::ports::tensor_base::DeviceBuffer;
-use afora_core::features::media_source::domain::device_frames::{DeviceFrameMapper, Nv12Planes};
+use afora_core::features::media_source::domain::device_frames::{DeviceFrameMapper, Yuv420, Yuv420Planes};
 use afora_core::shared::domain::frame::DeviceImage;
 use cudarc::driver::{sys, CudaContext, CudaFunction, CudaSlice, CudaStream, DevicePtr, DevicePtrMut};
 
@@ -53,23 +53,24 @@ impl Gpu {
     }
 }
 
-/// Frame NV12 en memoria propia: luma de `height` filas y croma de `height / 2` filas,
-/// ambas con el mismo `pitch`.
-pub struct GpuNv12 {
+/// Frame YUV 4:2:0 en memoria propia: luma de `height` filas con `pitch` (par) y detrás la
+/// croma de `height / 2` filas, NV12 con `pitch` o I420 (U y luego V) con `pitch / 2`.
+pub struct GpuYuv {
     pub(crate) buf: CudaSlice<u8>,
     pub(crate) pitch: usize,
+    pub(crate) planar: bool,
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) full_range: bool,
 }
 
-impl fmt::Debug for GpuNv12 {
+impl fmt::Debug for GpuYuv {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "GpuNv12({}x{})", self.width, self.height)
+        write!(f, "GpuYuv({}x{}, {})", self.width, self.height, if self.planar { "I420" } else { "NV12" })
     }
 }
 
-impl DeviceImage for GpuNv12 {
+impl DeviceImage for GpuYuv {
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -106,36 +107,78 @@ impl DeviceBuffer for GpuTensor {
     }
 }
 
-/// Copia cada frame de NVDEC a un `GpuNv12` propio y devuelve la superficie al decodificador.
+/// Lleva cada frame a un `GpuYuv` propio: copia la superficie de NVDEC (y la devuelve al
+/// decodificador) o sube los planos I420 del decodificador por software.
 #[derive(Debug)]
 pub struct NvdecMapper {
     pub(crate) gpu: Arc<Gpu>,
 }
 
 impl DeviceFrameMapper for NvdecMapper {
-    fn map(&self, p: &Nv12Planes) -> Result<Arc<dyn DeviceImage>, AforaError> {
-        let (w, h) = (p.width as usize, p.height as usize);
+    fn map(&self, f: &Yuv420<'_>) -> Result<Arc<dyn DeviceImage>, AforaError> {
+        let (w, h) = (f.width as usize, f.height as usize);
         let pitch = (w + 1) & !1;
-        let uv_rows = h.div_ceil(2);
+        let (cw, ch) = (pitch / 2, h.div_ceil(2));
         let stream = &self.gpu.stream;
-        // SAFETY: las dos copias de abajo escriben todo el búfer antes de leerlo.
-        let mut buf = unsafe { stream.alloc::<u8>(pitch * (h + uv_rows)) }.map_err(cuda_err("reserva del frame"))?;
-        {
+        // Luma más croma: NV12 tiene ch filas de `pitch`; I420, dos planos de ch filas de cw.
+        // SAFETY: las copias de abajo escriben todo el búfer antes de que nadie lo lea.
+        let mut buf = unsafe { stream.alloc::<u8>(pitch * h + pitch * ch) }.map_err(cuda_err("reserva del frame"))?;
+        let planar = {
             let (dst, _rec) = buf.device_ptr_mut(stream);
-            copy_2d(stream, p.y, p.pitch_y, dst, pitch, w, h)?;
-            copy_2d(stream, p.uv, p.pitch_uv, dst + (pitch * h) as u64, pitch, pitch, uv_rows)?;
-        }
+            let chroma = dst + (pitch * h) as u64;
+            match f.planes {
+                Yuv420Planes::Nv12Device { y, uv, pitch_y, pitch_uv } => {
+                    copy_2d(stream, Src::Device(y), pitch_y, dst, pitch, w, h)?;
+                    copy_2d(stream, Src::Device(uv), pitch_uv, chroma, pitch, pitch, ch)?;
+                    false
+                }
+                Yuv420Planes::I420Host { y, u, v } => {
+                    check_plane("Y", y, w, h)?;
+                    check_plane("U", u, w.div_ceil(2), ch)?;
+                    check_plane("V", v, w.div_ceil(2), ch)?;
+                    copy_2d(stream, Src::Host(y.0), y.1, dst, pitch, w, h)?;
+                    copy_2d(stream, Src::Host(u.0), u.1, chroma, cw, w.div_ceil(2), ch)?;
+                    copy_2d(stream, Src::Host(v.0), v.1, chroma + (cw * ch) as u64, cw, w.div_ceil(2), ch)?;
+                    true
+                }
+            }
+        };
         stream.synchronize().map_err(cuda_err("copia del frame"))?;
-        Ok(Arc::new(GpuNv12 { buf, pitch, width: p.width, height: p.height, full_range: p.full_range }))
+        Ok(Arc::new(GpuYuv { buf, pitch, planar, width: f.width, height: f.height, full_range: f.full_range }))
     }
 }
 
-/// Copia `rows` filas de `width` bytes entre dos búferes de dispositivo con pitch.
-fn copy_2d(stream: &CudaStream, src: u64, src_pitch: usize, dst: u64, dst_pitch: usize, width: usize, rows: usize) -> Result<(), AforaError> {
+/// Origen de una copia: superficie de NVDEC o plano en la CPU.
+enum Src<'a> {
+    Device(u64),
+    Host(&'a [u8]),
+}
+
+/// Un plano de la CPU debe cubrir `rows` filas de `width` bytes con su stride.
+fn check_plane(name: &str, (data, stride): (&[u8], usize), width: usize, rows: usize) -> Result<(), AforaError> {
+    if stride < width || data.len() < stride * (rows - 1) + width {
+        return Err(AforaError::PreprocessError(format!(
+            "plano {name}: {} bytes con stride {stride} no cubren {rows} filas de {width}",
+            data.len()
+        )));
+    }
+    Ok(())
+}
+
+/// Copia `rows` filas de `width` bytes al búfer de dispositivo `dst`, con pitch.
+fn copy_2d(stream: &CudaStream, src: Src<'_>, src_pitch: usize, dst: u64, dst_pitch: usize, width: usize, rows: usize) -> Result<(), AforaError> {
     // SAFETY: CUDA_MEMCPY2D es un struct C plano; los campos no usados van en cero.
     let mut c: sys::CUDA_MEMCPY2D = unsafe { std::mem::zeroed() };
-    c.srcMemoryType = sys::CUmemorytype::CU_MEMORYTYPE_DEVICE;
-    c.srcDevice = src;
+    match src {
+        Src::Device(ptr) => {
+            c.srcMemoryType = sys::CUmemorytype::CU_MEMORYTYPE_DEVICE;
+            c.srcDevice = ptr;
+        }
+        Src::Host(data) => {
+            c.srcMemoryType = sys::CUmemorytype::CU_MEMORYTYPE_HOST;
+            c.srcHost = data.as_ptr().cast();
+        }
+    }
     c.srcPitch = src_pitch;
     c.dstMemoryType = sys::CUmemorytype::CU_MEMORYTYPE_DEVICE;
     c.dstDevice = dst;
@@ -143,7 +186,7 @@ fn copy_2d(stream: &CudaStream, src: u64, src_pitch: usize, dst: u64, dst_pitch:
     c.WidthInBytes = width;
     c.Height = rows;
     stream.context().bind_to_thread().map_err(cuda_err("contexto"))?;
-    // SAFETY: src (superficie de NVDEC) y dst (búfer propio) son válidos para `rows` filas
-    // de su pitch; FFmpeg no recicla la superficie hasta que el frame se suelte, tras sincronizar.
+    // SAFETY: src (superficie de NVDEC o plano comprobado con check_plane) y dst (búfer
+    // propio) cubren `rows` filas de su pitch; el llamador sincroniza antes de soltar el frame.
     unsafe { sys::cuMemcpy2DAsync_v2(&c, stream.cu_stream()) }.result().map_err(cuda_err("copia 2D"))
 }
