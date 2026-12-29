@@ -48,6 +48,10 @@ pub struct InputConfig {
     /// HEVC los necesita como referencia, pero no se convierten ni se detectan.
     #[serde(default = "default_frame_step")]
     pub frame_step: u32,
+    /// Hilos del decodificador por video; 0 = uno por núcleo. Con varios videos en
+    /// paralelo conviene núcleos / videos: si no, los hilos compiten y se pierde CPU.
+    #[serde(default)]
+    pub decode_threads: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

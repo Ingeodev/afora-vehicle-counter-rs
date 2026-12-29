@@ -1,0 +1,14 @@
+# Hilos del decodificador (input.decode_threads) con preprocesado en GPU, sin NVDEC.
+# RTX 3090 de 16 vCPU (la de referencia del informe): hilos = núcleos / videos frente a 0 (automático).
+base|bench/configs/ppyoloe_s_cuda.yaml|2|
+gpu_n2|bench/configs/ppyoloe_s_cuda.yaml|2|--set detection.gpu_preprocess=true
+gpu_n2_t8|bench/configs/ppyoloe_s_cuda.yaml|2|--set detection.gpu_preprocess=true --set input.decode_threads=8
+gpu_n3|bench/configs/ppyoloe_s_cuda.yaml|3|--set detection.gpu_preprocess=true
+gpu_n3_t5|bench/configs/ppyoloe_s_cuda.yaml|3|--set detection.gpu_preprocess=true --set input.decode_threads=5
+gpu_n4|bench/configs/ppyoloe_s_cuda.yaml|4|--set detection.gpu_preprocess=true
+gpu_n4_t4|bench/configs/ppyoloe_s_cuda.yaml|4|--set detection.gpu_preprocess=true --set input.decode_threads=4
+perfil_cpu|bench/configs/ppyoloe_s_cuda.yaml|2|--set profiling.enabled=true --set profiling.output_dir=PERFIL
+perfil_gpu|bench/configs/ppyoloe_s_cuda.yaml|3|--set detection.gpu_preprocess=true --set input.decode_threads=5 --set profiling.enabled=true --set profiling.output_dir=PERFIL
+calentar_trt|bench/configs/ppyoloe_s_trt_fp16_f32.yaml|1|--set detection.gpu_preprocess=true
+gpu_trt_n3_t5|bench/configs/ppyoloe_s_trt_fp16_f32.yaml|3|--set detection.gpu_preprocess=true --set input.decode_threads=5
+gpu_trt_n4_t4|bench/configs/ppyoloe_s_trt_fp16_f32.yaml|4|--set detection.gpu_preprocess=true --set input.decode_threads=4

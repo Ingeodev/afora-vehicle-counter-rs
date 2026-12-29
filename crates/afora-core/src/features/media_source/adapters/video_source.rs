@@ -50,11 +50,12 @@ struct PtsClock {
 
 impl VideoSource {
     pub fn new(path: PathBuf) -> Result<Self, AforaError> {
-        Self::open(path, true)
+        Self::open(path, true, 0)
     }
 
-    /// Con `nvdec`, intenta decodificar en la GPU (solo con la feature cuda).
-    pub fn open(path: PathBuf, nvdec: bool) -> Result<Self, AforaError> {
+    /// Con `nvdec`, intenta decodificar en la GPU (solo con la feature cuda). `threads`: hilos
+    /// del decodificador, 0 = uno por núcleo.
+    pub fn open(path: PathBuf, nvdec: bool, threads: usize) -> Result<Self, AforaError> {
         //let path = path.into();
 
         ffmpeg::init().map_err(|e| AforaError::MediaError(e.to_string()))?;
@@ -96,7 +97,7 @@ impl VideoSource {
         // `video`), FFmpeg sigue en CPU sin avisar y con un hilo quedaría 4 veces más lento.
         context_decoder.set_threading(ffmpeg::codec::threading::Config {
             kind: ffmpeg::codec::threading::Type::Frame,
-            count: 0,
+            count: threads,
         });
 
         let decoder = context_decoder

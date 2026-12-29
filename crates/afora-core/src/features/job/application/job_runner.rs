@@ -215,6 +215,7 @@ impl JobRunner {
                 // NVDEC solo si el backend lo declara (hoy CUDA); en los demás, FFmpeg en CPU.
                 nvdec: cfg.input.nvdec && self.platform.backend.info().nvdec,
                 frame_step: cfg.input.frame_step,
+                decode_threads: cfg.input.decode_threads,
                 device_frames: self.device_frames.clone(),
             })
             .set_detector(detector)

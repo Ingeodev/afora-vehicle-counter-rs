@@ -168,3 +168,71 @@ function pareto(M, tol) {
   traces[0].name = "combinaciones"; traces[1].name = "frontera de Pareto"; if (traces[2]) traces[2].name = "óptimo";
   Plotly.newPlot("f3_pareto", traces, layout, CONFIG);
 }
+
+// ---- Secciones 13 a 15: preprocesado en GPU, hilos del decodificador y mapa de máquinas ----
+const PREPRO = { cpu: { nombre: "preprocesado en CPU", color: "#8a8a8a" }, gpu: { nombre: "preprocesado en GPU", color: COLOR.tiempo } };
+
+// Barras horizontales de s por hora de video (mediana, con mínimo y máximo) de filas de uno o
+// más barridos. filas: [[carpeta, id, etiqueta, "cpu"|"gpu"], ...]. Escribe la tabla en `tabla`.
+function barrasBarrido(div, tabla, filas, titulo) {
+  const datos = filas.map(([c, id, et, p]) => ({ et, p, r: window.DATOS?.[c]?.filas?.[id] })).filter(d => d.r && !d.r.fallo);
+  if (!datos.length) return;
+  const traces = Object.entries(PREPRO).map(([p, { nombre, color }]) => {
+    const d = datos.filter(x => x.p === p);
+    return {
+      type: "bar", orientation: "h", name: nombre, y: d.map(x => x.et), x: d.map(x => x.r.s_por_hora),
+      marker: { color }, text: d.map(x => `${x.r.s_por_hora} s · ${x.r.velocidad}x`), textposition: "outside", cliponaxis: false,
+      error_x: { type: "data", symmetric: false, array: d.map(x => x.r.s_por_hora_max - x.r.s_por_hora),
+        arrayminus: d.map(x => x.r.s_por_hora - x.r.s_por_hora_min), color: COLOR.texto2, thickness: 1 },
+      hovertemplate: "%{y}: %{x} s por hora de video<extra></extra>",
+    };
+  });
+  const layout = structuredClone(BASE_LAYOUT);
+  layout.title = { text: titulo, font: { size: 13 }, x: 0 };
+  layout.showlegend = true; layout.legend = { orientation: "h", y: 1.0, yanchor: "bottom", x: 0 };
+  layout.margin.t = 70; layout.margin.l = 230; layout.margin.r = 90; layout.bargap = 0.35;
+  layout.xaxis.title = { text: "segundos de máquina por hora de video (menos es mejor)" };
+  layout.yaxis = { autorange: "reversed", categoryorder: "array", categoryarray: datos.map(d => d.et) };
+  document.getElementById(div).style.height = `${110 + 34 * datos.length}px`;
+  Plotly.newPlot(div, traces, layout, CONFIG);
+  const f = v => v == null ? "—" : v;
+  for (const d of datos) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${d.et}</td><td>${PREPRO[d.p].nombre}</td><td class="n">${d.r.s_por_hora}</td><td class="n">${d.r.velocidad}x</td>
+      <td class="n">${(72 * d.r.s_por_hora / 3600).toFixed(1)} h</td><td class="n">${f(d.r.cpu_s_por_hora)}</td><td class="n">${f(d.r.gpu_pct)} %</td>
+      <td class="n">${d.r.vehiculos}</td><td class="n">${d.r.degradacion_pct} %</td>`;
+    document.getElementById(tabla).appendChild(tr);
+  }
+}
+
+// Mapa de máquinas: horas y costo de 72 h de video por perfil medido, y su tabla.
+function mapaMaquinas(div, tabla) {
+  const M = window.DATOS?.maquinas ?? [];
+  const pt = m => ({ ...m, horas: 72 * m.s_por_hora / 3600, costo: 72 * m.s_por_hora / 3600 * m.precio });
+  const P = M.map(pt);
+  const traces = Object.entries(PREPRO).map(([p, { nombre, color }]) => {
+    const d = P.filter(m => m.preproceso === p);
+    return {
+      type: "scatter", mode: "markers+text", name: nombre, x: d.map(m => m.horas), y: d.map(m => m.costo),
+      text: d.map(m => m.etiqueta), textposition: d.map(m => m.posicion ?? "top center"), textfont: { size: 11, color: COLOR.texto2 },
+      marker: { size: 12, color, line: { color: "#fff", width: 2 }, symbol: d.map(m => m.nvdec ? "diamond" : "circle") },
+      customdata: d.map(m => [m.perfil, m.degradacion_pct == null ? "sin medir" : m.degradacion_pct + " %", m.maquina]),
+      hovertemplate: "%{customdata[2]}<br>%{customdata[0]}<br>%{x:.1f} h · $%{y:.2f} · degradación %{customdata[1]}<extra></extra>",
+    };
+  });
+  const layout = structuredClone(BASE_LAYOUT);
+  layout.title = { text: "72 h de video: tiempo y costo por máquina y perfil (abajo a la izquierda es mejor)", font: { size: 13 }, x: 0 };
+  layout.showlegend = true; layout.legend = { orientation: "h", y: 1.0, yanchor: "bottom", x: 0 };
+  layout.margin.t = 70;
+  layout.xaxis.title = { text: "horas de máquina" }; layout.xaxis.rangemode = "tozero";
+  layout.yaxis.title = { text: "costo en Vast.ai (US$)" };
+  Plotly.newPlot(div, traces, layout, CONFIG);
+  for (const m of P) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${m.maquina}${m.host ? ` <span class="note">(host ${m.host})</span>` : ""}</td><td>${m.cpu}, ${m.vcpu} vCPU</td>
+      <td>${m.nvdec ? "sí" : "no"}</td><td>${m.perfil}</td><td class="n">${m.s_por_hora}</td><td class="n">${(3600 / m.s_por_hora).toFixed(1)}x</td>
+      <td class="n">${m.horas.toFixed(1)} h</td><td class="n">$${m.precio.toFixed(3)}</td><td class="n">$${m.costo.toFixed(2)}</td>
+      <td class="n">${m.degradacion_pct == null ? "—" : m.degradacion_pct + " %"}</td><td class="n">${m.seccion}</td>`;
+    document.getElementById(tabla).appendChild(tr);
+  }
+}

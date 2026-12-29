@@ -4,6 +4,9 @@
 #
 # uso: sweep_remote.sh MATRIZ VIDEO SALIDA REPETICIONES
 # MATRIZ: una fila por combinación, "id|config|videos_en_paralelo|--set a=b --set c=d".
+# En los --set, PERFIL se cambia por la carpeta del proceso: con
+# "--set profiling.enabled=true --set profiling.output_dir=PERFIL" se guarda el perfil de la
+# repetición 1 en SALIDA/perfil/<id>/.
 set -uo pipefail
 MATRIX="$1" VIDEO="$2" OUT="$3" REPS="$4"
 source ~/.cargo/env 2>/dev/null || true
@@ -27,7 +30,7 @@ while IFS='|' read -r ID CFG N SETS; do
     for P in $(seq 1 "$N"); do
       # shellcheck disable=SC2086
       /usr/bin/time -f "%U %S %M" -o "$W/p$P.time" timeout 900 $BIN run --config "$CFG" --input "$VIDEO" \
-        --output "$W/p$P" $BASE $SETS > "$W/p$P.log" 2>&1 &
+        --output "$W/p$P" $BASE ${SETS//PERFIL/$W/perfil$P} > "$W/p$P.log" 2>&1 &
       PIDS+=($!)
     done
     for PID in "${PIDS[@]}"; do wait "$PID" || OK=0; done
@@ -36,7 +39,8 @@ while IFS='|' read -r ID CFG N SETS; do
     PROC=$(grep -hoE 'frames, [0-9.]+ s\)' "$W"/p*.log | grep -oE '[0-9.]+ s' | tr -d ' s' | sort -g | tail -1)
     read -r CU CS RSS < <(tail -qn1 "$W"/p*.time | awk '{u+=$1; s+=$2; if ($3>m) m=$3} END {print u, s, m}')
     echo "$ID,$REP,$N,$MURO,${PROC:-},$CU,$CS,$RSS,$INI,$(date +%H:%M:%S),$OK" >> "$R"
-    [[ $REP == 1 ]] && { cp "$W"/p1/*.aftrk "$OUT/aftrk/$ID.aftrk" 2>/dev/null; cp "$W/p1.log" "$OUT/logs/$ID.log"; }
+    [[ $REP == 1 ]] && { cp "$W"/p1/*.aftrk "$OUT/aftrk/$ID.aftrk" 2>/dev/null; cp "$W/p1.log" "$OUT/logs/$ID.log"
+      [[ -d $W/perfil1 ]] && { mkdir -p "$OUT/perfil"; cp -r "$W/perfil1" "$OUT/perfil/$ID"; }; }
     [[ $OK == 1 ]] || cp "$W/p1.log" "$OUT/logs/$ID.rep$REP.fallo.log"
     rm -rf "$W"
   done

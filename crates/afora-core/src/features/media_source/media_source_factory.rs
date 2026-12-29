@@ -14,6 +14,8 @@ pub enum MediaSourceChoice {
         max_frames: Option<i32>,
         nvdec: bool,
         frame_step: u32,
+        /// Hilos del decodificador; 0 = uno por núcleo.
+        decode_threads: usize,
         /// Con preprocesado en la GPU: los frames de NVDEC se quedan en el dispositivo.
         device_frames: Option<Arc<dyn DeviceFrameMapper>>,
     },
@@ -29,8 +31,8 @@ impl MediaSourceFactory {
             MediaSourceChoice::Image{path} => Ok(Box::new(
                 ImageSource::new(path),
             )),
-            MediaSourceChoice::Video { path, max_frames, nvdec, frame_step, device_frames } => {
-                let mut source = VideoSource::open(path, nvdec)?.with_frame_step(frame_step);
+            MediaSourceChoice::Video { path, max_frames, nvdec, frame_step, decode_threads, device_frames } => {
+                let mut source = VideoSource::open(path, nvdec, decode_threads)?.with_frame_step(frame_step);
                 if let Some(mapper) = device_frames {
                     source = source.with_device_frames(mapper);
                 }

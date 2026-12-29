@@ -16,7 +16,7 @@
   .meta, figcaption, .note { color: var(--ink2); font-size: .85rem; }
   table { border-collapse: collapse; width: 100%; font-size: .88rem; margin: .6rem 0; }
   th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid var(--grid); vertical-align: top; }
-  th { border-bottom: 1.5px solid var(--ink2); } td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  th { border-bottom: 1.5px solid var(--ink2); } td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   code { font-size: .9em; }
   figure { margin: 1.2rem 0; }
   .box { border-left: 4px solid var(--s1); background: #f5f9fe; padding: .6rem 1rem; }
@@ -45,13 +45,15 @@
 
 <h1>Optimización del procesamiento en GPU de afora_vc</h1>
 <p class="meta">Informe de investigación: RTX 3090 frente a NVIDIA L4 y elección de la máquina principal para 72 horas de video.<br>
-Rama <code>cuda</code> · actualizado el 29 de diciembre de 2026 · commits 2565c85 a 1ccb115 · versión PDF anterior en el commit 1ccb115.</p>
+Ramas <code>cuda</code> (secciones 1 a 12) y <code>refactor_crates</code> (13 a 15) · actualizado el 29 de diciembre de 2026 · versión PDF anterior en el commit 1ccb115.</p>
 
 <h2>Resumen</h2>
 <p>Partimos de 1,5x (1,5 segundos de video por cada segundo de proceso) y llegamos a <b>19,9x en la RTX 3090</b> y <b>19,8x en la L4</b>. Las dos máquinas tardarían lo mismo, unas <b>3,6 horas</b>, en procesar 72 horas de video en 144 archivos de 30 minutos. Con los precios medidos en Vast.ai, la 3090 cuesta <b>$1,07</b> y la L4 <b>$1,27</b>.</p>
 <p class="box"><b>Recomendación: usar la RTX 3090 como máquina principal</b>, porque es un 16 % más barata, da el mismo tiempo total y produce resultados idénticos a la referencia en precisión f32. La L4 queda como alternativa y como candidata a futuro: tiene NVDEC funcional y le sobra la mitad de la GPU.<br>
 <b>Tamaño de batch:</b> no es una palanca. Entre 4 y 32 la velocidad varía menos que el ruido de medición, porque el límite es la CPU (sección 5).<br>
 <b>Superficies (secciones 9 a 12):</b> de 8 variables, solo 4 mueven el tiempo: videos en paralelo, tamaño de entrada, salto de frames y TensorRT. La configuración recomendada es <b>2 videos, 640 px, todos los frames y TensorRT FP16</b>: 21,4x, un 14 % más rápida que la base, con un 0,4 % de degradación. Saltar 1 de cada 2 frames llega a 27,7x, pero con un 7 % de degradación.</p>
+
+<p class="box"><b>Actualización (secciones 13 a 15): preprocesamiento en GPU.</b> En la misma RTX 3090, con el preprocesado en GPU, TensorRT FP16 y 4 videos, se llega a <b>35,5x: 72 h de video en 2,0 h por $0,82</b> (antes 3,4 h y $1,35), con 1,93 % de degradación. No depende de NVDEC, que casi ningún proveedor expone. La sección 15 es el mapa de máquinas y perfiles para elegir proveedor.</p>
 
 <h2>1. Contexto y método</h2>
 <table>
@@ -261,12 +263,94 @@ Rama <code>cuda</code> · actualizado el 29 de diciembre de 2026 · commits 2565
   <li><b>Sobre la métrica de degradación:</b> se compara contra la salida del propio modelo en f32, no contra un conteo manual. Mide cuánto cambian los resultados, no cuánto se acierta.</li>
 </ul>
 
+<h2>13. Preprocesamiento en GPU sin NVDEC (RTX 4090, Hungría)</h2>
+<p>Rama <code>refactor_crates</code>, crate <code>afora-cuda</code>, opción <code>detection.gpu_preprocess</code>. El decodificador por software entrega el frame en YUV 4:2:0, que se sube a la GPU sin convertir (1,5 bytes por píxel en vez de 3). Allí un kernel propio (NVRTC) hace en un solo paso la conversión a RGB, el escalado, el letterbox y la normalización, y ONNX Runtime lee el tensor desde la GPU sin copiarlo. La CPU deja de convertir y escalar; solo decodifica. Si el host expone NVDEC, el frame llega ya en la GPU (NV12) y la CPU tampoco decodifica.</p>
+<p><b>NVDEC no se encuentra en la práctica.</b> Probamos con una sonda (<code>scripts/vast/probe_nvdec.sh</code>: decodifica un HEVC sintético y destruye la instancia) cinco hosts de datacenter: solo uno lo expone (81036, Hungría), además de la L4 de la sección 3. En los otros falla con <code>cuvidGetDecoderCaps → CUDA_ERROR_NO_DEVICE</code>, aunque CUDA funcione. <b>Decisión:</b> producción no depende de NVDEC; se optimiza el camino con decodificación por software y NVDEC queda como mejora opcional cuando esté.</p>
+<p><b>Mismo escalado que la CPU.</b> La primera versión del kernel promediaba áreas y degradaba un 2,89 %. La versión actual reproduce <code>fast_image_resize</code>: convolución separable con redondeo a u8 entre pasadas (vertical y luego horizontal), con el triángulo escalado para YOLO11 y el cúbico de OpenCV para PP-YOLOE y PicoDet. Contra el preprocesador CPU real difiere en a lo sumo un nivel de u8 en menos del 0,13 % de los valores, y la degradación del pipeline baja a <b>1,29 %</b> (313 vehículos frente a 311). Lo que queda viene, probablemente, de la conversión YUV a RGB de swscale, que usa tablas enteras.</p>
+<figure>
+  <div id="g13"></div>
+  <figcaption>Figura 13. PP-YOLOE s en la RTX 4090 (host 501595, 24 vCPU EPYC 7K62, $0,669/h), clip de 3 min, mediana de 3 corridas con mínimo y máximo. Las filas de GPU usan el kernel con el escalado de la CPU. Datos: <code>bench/vast/barridos/gpu_preprocess</code>, <code>gpu_cubico</code>.</figcaption>
+</figure>
+<table id="t13">
+  <tr><th>Configuración</th><th>Camino</th><th class="n">s/h</th><th class="n">Velocidad</th><th class="n">72 h</th><th class="n">s de CPU por h</th><th class="n">GPU</th><th class="n">Vehículos</th><th class="n">Degradación</th></tr>
+</table>
+<ul>
+  <li><b>Con 3 videos el preprocesado en GPU es 4,7 veces más rápido</b> que la base de este host (101 frente a 480 s/h) y usa 6,7 veces menos CPU. 72 h de video saldrían en unas 2,0 h por $1,36.</li>
+  <li><b>Este host tiene la CPU ruidosa:</b> la base varió de 404 a 573 s/h entre corridas y gasta unas 3 veces más CPU que la 3090 para el mismo trabajo. Por eso se comparan filas del mismo host, no valores absolutos entre máquinas.</li>
+  <li><b>TensorRT FP16 con preprocesado en GPU</b> necesita el modelo f32 (el <code>_u8</code> pide la entrada en u8 NHWC, que el kernel no produce). Dio una corrida limpia de 93 s/h (38,8x); las demás coincidieron con la CPU del host saturada (hasta la base CPU tardó lo mismo que antes) y se descartan.</li>
+  <li><b>Lo que limita ahora:</b> la decodificación HEVC 1440p en la CPU. Con 4 videos la CPU vuelve a estar al tope y la GPU queda al 55-58 %.</li>
+</ul>
+
+<h2>14. Preprocesamiento en GPU en la RTX 3090 de referencia: hilos y TensorRT</h2>
+<p>Misma máquina que las secciones 2 a 12 (host 3497, 16 vCPU EPYC 7452, $0,402/h), con la CPU sin ruido: la base da 179 s/h, igual que antes de la migración. Se midió la opción nueva <code>input.decode_threads</code> (hilos del decodificador por video; 0 = automático) y TensorRT FP16 con el modelo f32 sobre el preprocesado en GPU. Datos: <code>bench/vast/barridos/hilos</code>.</p>
+<figure>
+  <div id="g14"></div>
+  <figcaption>Figura 14. PP-YOLOE s en la RTX 3090, clip de 3 min, mediana de 3 corridas con mínimo y máximo. "hilos" = <code>input.decode_threads</code>; sin indicarlo, automático.</figcaption>
+</figure>
+<table id="t14">
+  <tr><th>Configuración</th><th>Camino</th><th class="n">s/h</th><th class="n">Velocidad</th><th class="n">72 h</th><th class="n">s de CPU por h</th><th class="n">GPU</th><th class="n">Vehículos</th><th class="n">Degradación</th></tr>
+</table>
+<h3>Dónde se va el tiempo (perfilado, ms por frame)</h3>
+<table>
+  <tr><th>Etapa</th><th class="n">Preprocesado en CPU (2 videos)</th><th class="n">Preprocesado en GPU (3 videos)</th></tr>
+  <tr><td>Conversión YUV→RGB, escalado y empaquetado</td><td class="n">8,2</td><td class="n">0,35 (kernel)</td></tr>
+  <tr><td>Subida del frame a la GPU</td><td class="n">—</td><td class="n">1,4</td></tr>
+  <tr><td>Inferencia f32 (<code>ort_run</code>)</td><td class="n">4,7</td><td class="n">4,9</td></tr>
+  <tr><td>Postprocesado</td><td class="n">1,0</td><td class="n">1,2</td></tr>
+  <tr><td>Espera por el siguiente frame decodificado</td><td class="n">1,5</td><td class="n">6,2</td></tr>
+</table>
+<p class="note">Perfil de 40 frames del primer proceso, pipeline por etapas: la espera por el frame es tiempo del detector parado, no costo de decodificar. Datos: <code>bench/vast/barridos/hilos/perfil/</code>.</p>
+<ul>
+  <li><b>Los hilos del decodificador no son una palanca.</b> Repartir núcleos / videos da lo mismo que el automático (3 y 4 videos) o empeora (2 videos con 8 hilos: 188 frente a 162 s/h). FFmpeg ya limita sus hilos automáticos, así que no hay sobresuscripción que corregir. La opción se mantiene, con 0 por defecto.</li>
+  <li><b>En esta máquina, con f32, el límite es la GPU:</b> 80-84 % de uso con 3 y 4 videos. Por eso el preprocesado en GPU solo gana un 10-20 % sobre la base (162 y 140 frente a 179 s/h), aunque la CPU baja de 2 320 a ~1 550 s por hora de video.</li>
+  <li><b>TensorRT FP16 libera esa GPU:</b> con 4 videos, <b>101,5 s/h (35,5x)</b>. 72 h de video saldrían en 2,0 h por $0,82, frente a 3,4 h y $1,35 del perfil "exacto" de la sección 12. La degradación es de 1,93 % (317 frente a 311 vehículos): el 1,29 % del preprocesado más lo propio de FP16.</li>
+  <li><b>Lo siguiente que limita:</b> la decodificación HEVC en la CPU (el detector espera ~6 ms por frame) y la subida síncrona del frame (1,4 ms), que se puede solapar con memoria fijada.</li>
+  <li><b>RTX 5090 descartada:</b> la versión de ONNX Runtime en uso no trae kernels para Blackwell y el driver los compila al vuelo la primera vez (más de 10 minutos por máquina nueva, con la GPU parada). Hasta cambiar de versión se usan 3090 y 4090.</li>
+</ul>
+
+<h2>15. Mapa de máquinas y perfiles</h2>
+<p>Cada punto es una máquina con un perfil de configuración medido. Sirve para elegir proveedor: con el preprocesado en GPU, lo que se compra son núcleos de CPU rápidos y una GPU de gama media basta. Los rombos marcan máquinas con NVDEC funcional.</p>
+<figure>
+  <div id="g15" style="height:420px"></div>
+  <figcaption>Figura 15. Horas = 72 × s por hora / 3 600; costo = horas × precio por hora bajo demanda en Vast.ai el día de la prueba. Los valores absolutos entre máquinas incluyen el ruido de cada host.</figcaption>
+</figure>
+<table id="t15">
+  <tr><th>Máquina</th><th>CPU</th><th>NVDEC</th><th>Perfil</th><th class="n">s/h</th><th class="n">Velocidad</th><th class="n">72 h</th><th class="n">$/h</th><th class="n">Costo 72 h</th><th class="n">Degradación</th><th class="n">Sección</th></tr>
+</table>
+
 <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
 <script src="datos/cribado.js"></script>
 <script src="datos/superficie.js"></script>
 <script src="datos/superficie_modelo.js"></script>
 <script src="datos/validacion_resumen.js"></script>
+<script src="datos/gpu_preprocess.js"></script>
+<script src="datos/gpu_cubico.js"></script>
+<script src="datos/gpu_trt.js"></script>
+<script src="datos/hilos.js"></script>
+<script src="datos/maquinas.js"></script>
 <script src="graficas.js"></script>
+<script>
+  // Secciones 13 a 15, en su propio bloque: no dependen de las anteriores.
+  barrasBarrido("g13", "t13", [
+    ["gpu_preprocess", "base", "2 videos, CPU (base)", "cpu"],
+    ["gpu_preprocess", "base_n4", "4 videos, CPU", "cpu"],
+    ["gpu_cubico", "gpu", "2 videos, GPU", "gpu"],
+    ["gpu_cubico", "gpu_n3", "3 videos, GPU", "gpu"],
+    ["gpu_preprocess", "gpu_n4", "4 videos, GPU (kernel de área)", "gpu"],
+  ], "Preprocesado en CPU frente a GPU, RTX 4090 sin NVDEC");
+  barrasBarrido("g14", "t14", [
+    ["hilos", "base", "2 videos, CPU (base)", "cpu"],
+    ["hilos", "gpu_n2", "2 videos, GPU", "gpu"],
+    ["hilos", "gpu_n2_t8", "2 videos, GPU, 8 hilos", "gpu"],
+    ["hilos", "gpu_n3", "3 videos, GPU", "gpu"],
+    ["hilos", "gpu_n3_t5", "3 videos, GPU, 5 hilos", "gpu"],
+    ["hilos", "gpu_n4", "4 videos, GPU", "gpu"],
+    ["hilos", "gpu_n4_t4", "4 videos, GPU, 4 hilos", "gpu"],
+    ["hilos", "gpu_trt_n3_t5", "3 videos, GPU, TensorRT FP16", "gpu"],
+    ["hilos", "gpu_trt_n4_t4", "4 videos, GPU, TensorRT FP16", "gpu"],
+  ], "Preprocesado en GPU, hilos y TensorRT, RTX 3090 de referencia");
+  mapaMaquinas("g15", "t15");
+</script>
 <script>
   cribado("cr_graficas", "cr_tabla", "cribado");
   const botones = document.querySelectorAll(".tol button");
