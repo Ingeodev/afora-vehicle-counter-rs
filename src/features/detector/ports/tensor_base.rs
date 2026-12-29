@@ -1,3 +1,7 @@
+use std::borrow::Cow;
+
+use crate::features::detector::application::helpers::{bytes_to_f32, f32_slice_to_bytes};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TensorDType {
     F32,
@@ -60,3 +64,31 @@ impl TensorSpec {
 
 
 
+
+
+/// Datos de un tensor. Los f32 viajan como f32: el lote de 16×3×640×640 pesa 78 MB y
+/// pasarlo por bytes costaba una copia de ~40 ms en cada sentido.
+#[derive(Debug, Clone)]
+pub enum TensorData {
+    F32(Vec<f32>),
+    /// u8 o i8 crudos (RKNN).
+    Bytes(Vec<u8>),
+}
+
+impl TensorData {
+    /// Vista f32; solo copia si los datos son bytes.
+    pub fn as_f32(&self) -> Cow<'_, [f32]> {
+        match self {
+            Self::F32(v) => Cow::Borrowed(v),
+            Self::Bytes(b) => Cow::Owned(bytes_to_f32(b)),
+        }
+    }
+
+    /// Vista en bytes; solo copia si los datos son f32.
+    pub fn as_bytes(&self) -> Cow<'_, [u8]> {
+        match self {
+            Self::Bytes(b) => Cow::Borrowed(b),
+            Self::F32(v) => Cow::Owned(f32_slice_to_bytes(v)),
+        }
+    }
+}

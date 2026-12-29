@@ -1,12 +1,14 @@
+use std::collections::HashMap;
 use std::string::String;
 use ort::execution_providers::{CPUExecutionProvider, ExecutionProviderDispatch};
+use ort::io_binding::IoBinding;
+use ort::memory::{AllocationDevice, Allocator, AllocatorType, MemoryInfo, MemoryType};
 use ort::session::builder::GraphOptimizationLevel;
-use ort::session::Session;
-use ort::value::{Tensor, ValueType};
+use ort::session::{Session, SessionOutputs};
+use ort::value::{Tensor, TensorRef, ValueType};
 use crate::core::afora_error::AforaError;
-use crate::features::detector::application::helpers::{bytes_to_f32, f32_slice_to_bytes};
 use crate::features::detector::ports::inference_runtime::{InferenceRuntime, InferenceRuntimeConfig, RuntimeOptions};
-use crate::features::detector::ports::tensor_base::{TensorDType, TensorLayout, TensorSpec};
+use crate::features::detector::ports::tensor_base::{TensorDType, TensorData, TensorLayout, TensorSpec};
 use crate::features::detector::ports::tensor_input::TensorInput;
 use crate::features::detector::ports::tensor_output::TensorOutput;
 
@@ -18,6 +20,50 @@ pub struct OnnxRuntime {
     output_names: Vec<String>,
     input_spec: TensorSpec,
     output_spec: TensorSpec,
+    /// Solo con CUDA: entradas y salidas en memoria fijada.
+    pinned: Option<PinnedIo>,
+}
+
+/// Entradas y salidas en memoria fijada (pinned) para CUDA. La copia a la GPU va por DMA
+/// en vez de pasar por un búfer intermedio, y las entradas se reservan una sola vez.
+/// Medido en una RTX 3090 con lote 16: la copia desde memoria normal costaba ~30 ms.
+///
+/// shortcut: el preprocesado aún escribe en su propio Vec y aquí se copia (~13 ms por
+/// lote); que escriba directo en el búfer fijado exige que el runtime se lo preste.
+struct PinnedIo {
+    binding: IoBinding,
+    /// Por nombre de entrada; se rehace si cambia la forma (el último lote, más corto).
+    inputs: HashMap<String, Tensor<f32>>,
+    /// Va al final: los tensores que reservó se sueltan antes que él.
+    allocator: Allocator,
+}
+
+// SAFETY: ORT no ata el binding, el allocator ni los valores al hilo que los creó; solo
+// se usan desde `OnnxRuntime::run(&mut self)`, así que nunca hay dos accesos a la vez.
+unsafe impl Send for PinnedIo {}
+unsafe impl Sync for PinnedIo {}
+
+impl PinnedIo {
+    fn new(session: &Session, output_names: &[String], device_id: i32) -> ort::Result<Self> {
+        let pinned = |kind| MemoryInfo::new(AllocationDevice::CUDA_PINNED, device_id, AllocatorType::Device, kind);
+        let allocator = Allocator::new(session, pinned(MemoryType::CPUInput)?)?;
+        let mut binding = session.create_binding()?;
+        let output_info = pinned(MemoryType::CPUOutput)?;
+        for name in output_names {
+            binding.bind_output_to_device(name.as_str(), &output_info)?;
+        }
+        Ok(Self { binding, inputs: HashMap::new(), allocator })
+    }
+
+    /// Copia la entrada a su búfer fijado y la enlaza.
+    fn bind(&mut self, name: &str, shape: &[i64], data: &[f32]) -> ort::Result<()> {
+        if self.inputs.get(name).is_none_or(|t| &t.shape()[..] != shape) {
+            self.inputs.insert(name.to_string(), Tensor::<f32>::new(&self.allocator, shape.to_vec())?);
+        }
+        let tensor = self.inputs.get_mut(name).expect("recién insertado");
+        tensor.extract_tensor_mut().1.copy_from_slice(data);
+        self.binding.bind_input(name, tensor)
+    }
 }
 
 impl OnnxRuntime {
@@ -53,10 +99,19 @@ impl OnnxRuntime {
         let output_spec = Self::tensor_spec_from_ort_type(&output_meta.output_type)?;
         let image_name = input_meta.name.clone();
         let input_names = session.inputs.iter().map(|i| i.name.clone()).collect();
-        let output_names = session.outputs.iter().map(|o| o.name.clone()).collect();
+        let output_names: Vec<String> = session.outputs.iter().map(|o| o.name.clone()).collect();
+
+        let pinned = match &config.options.cuda {
+            Some(cuda) => Some(
+                PinnedIo::new(&session, &output_names, cuda.device_id)
+                    .map_err(|e| AforaError::RuntimeLoadError(format!("memoria fijada CUDA: {e}")))?,
+            ),
+            None => None,
+        };
 
         Ok(Self {
             session,
+            pinned,
             image_name,
             input_names,
             output_names,
@@ -112,14 +167,9 @@ impl OnnxRuntime {
 
 impl InferenceRuntime for OnnxRuntime {
     fn run(&mut self, image: &TensorInput, extra: &[(&'static str, TensorInput)]) -> Result<TensorOutput, AforaError> {
-        let given = std::iter::once((self.image_name.as_str(), image)).chain(extra.iter().map(|(n, t)| (*n, t)));
-        let mut values = Vec::with_capacity(1 + extra.len());
-        for (name, input) in given {
-            let tensor = Tensor::from_array((input.spec.shape.clone(), bytes_to_f32(&input.data)))
-                .map_err(|e| AforaError::InferenceError(format!("entrada '{name}': {e}")))?;
-            values.push((name, tensor));
-        }
-        let mut given_names: Vec<&str> = values.iter().map(|(n, _)| *n).collect();
+        let given: Vec<(&str, &TensorInput)> =
+            std::iter::once((self.image_name.as_str(), image)).chain(extra.iter().map(|(n, t)| (*n, t))).collect();
+        let mut given_names: Vec<&str> = given.iter().map(|(n, _)| *n).collect();
         let mut expected: Vec<&str> = self.input_names.iter().map(String::as_str).collect();
         given_names.sort_unstable();
         expected.sort_unstable();
@@ -128,28 +178,34 @@ impl InferenceRuntime for OnnxRuntime {
                 "el modelo pide las entradas {expected:?} y la familia compilada entrega {given_names:?}"
             )));
         }
+        let views: Vec<_> = given.iter().map(|(_, input)| input.data.as_f32()).collect();
+        let input_err = |name: &str, e: ort::Error| AforaError::InferenceError(format!("entrada '{name}': {e}"));
 
+        if let Some(pinned) = &mut self.pinned {
+            for ((name, input), data) in given.iter().zip(&views) {
+                pinned.bind(name, &input.spec.shape, data).map_err(|e| input_err(name, e))?;
+            }
+            let outputs = self
+                .session
+                .run_binding(&pinned.binding)
+                .map_err(|e| AforaError::InferenceError(e.to_string()))?;
+            return collect_outputs(&self.output_names, &outputs);
+        }
+
+        // Vistas f32 sobre los datos del preprocesado: ORT los lee sin copiarlos antes.
+        let mut values = Vec::with_capacity(given.len());
+        for ((name, input), data) in given.iter().zip(&views) {
+            let tensor = TensorRef::from_array_view((input.spec.shape.clone(), &data[..]))
+                .map_err(|e| input_err(name, e))?;
+            values.push((*name, tensor));
+        }
         let outputs = self
             .session
             .run(values)
             .map_err(|e| AforaError::InferenceError(e.to_string()))?;
-
-        let mut tensors = Vec::with_capacity(self.output_names.len());
-        for name in &self.output_names {
-            let value = outputs.get(name.as_str()).ok_or_else(|| {
-                AforaError::InferenceError(format!("el modelo no devolvió la salida '{name}'"))
-            })?;
-            let (shape, data) = value
-                .try_extract_tensor::<f32>()
-                .map_err(|e| AforaError::InferenceError(format!("salida '{name}': {e}")))?;
-            tensors.push((
-                name.clone(),
-                f32_slice_to_bytes(data),
-                TensorSpec::new(shape.to_vec(), TensorDType::F32, TensorLayout::Nchw),
-            ));
-        }
-        Ok(TensorOutput::new(tensors))
+        collect_outputs(&self.output_names, &outputs)
     }
+
 
     fn input_spec(&self) -> &TensorSpec {
         &self.input_spec
@@ -162,4 +218,23 @@ impl InferenceRuntime for OnnxRuntime {
     fn runtime_name(&self) -> &'static str {
         "onnx"
     }
+}
+
+/// Copia las salidas f32 del modelo, en el orden de `names`.
+fn collect_outputs(names: &[String], outputs: &SessionOutputs<'_>) -> Result<TensorOutput, AforaError> {
+    let mut tensors = Vec::with_capacity(names.len());
+    for name in names {
+        let value = outputs.get(name.as_str()).ok_or_else(|| {
+            AforaError::InferenceError(format!("el modelo no devolvió la salida '{name}'"))
+        })?;
+        let (shape, data) = value
+            .try_extract_tensor::<f32>()
+            .map_err(|e| AforaError::InferenceError(format!("salida '{name}': {e}")))?;
+        tensors.push((
+            name.clone(),
+            TensorData::F32(data.to_vec()),
+            TensorSpec::new(shape.to_vec(), TensorDType::F32, TensorLayout::Nchw),
+        ));
+    }
+    Ok(TensorOutput::new(tensors))
 }

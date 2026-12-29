@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::core::afora_error::AforaError;
-use crate::features::detector::application::helpers::{f32_slice_to_bytes, postprocess_boxes_and_class_scores};
+use crate::features::detector::application::helpers::postprocess_boxes_and_class_scores;
 use crate::features::detector::domain::detection::Detection;
 use crate::features::detector::domain::preprocess_spec::{PreprocessSpec, ResizeFilter, ResizeMode};
 use crate::features::detector::ports::model_family::ModelFamily;
@@ -29,7 +29,7 @@ impl ModelFamily for PpyoloePostprocessor {
         let data: Vec<f32> =
             frames.iter().flat_map(|f| [side / f.height as f32, side / f.width as f32]).collect();
         let spec = TensorSpec::new(vec![frames.len() as i64, 2], TensorDType::F32, TensorLayout::Nchw);
-        vec![("scale_factor", TensorInput::new(f32_slice_to_bytes(&data), spec))]
+        vec![("scale_factor", TensorInput::from_f32(data, spec))]
     }
 }
 

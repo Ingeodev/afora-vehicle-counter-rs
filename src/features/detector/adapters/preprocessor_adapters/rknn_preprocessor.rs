@@ -93,7 +93,7 @@ impl RknnPreprocessor {
                 &tight,
                 self.tensor_spec.as_ref().clone()
             )?;
-            processed_images.extend_from_slice(&tensor.data);
+            processed_images.extend_from_slice(&tensor.data.as_bytes());
             Ok::<_, AforaError>(())
         })?;
         }

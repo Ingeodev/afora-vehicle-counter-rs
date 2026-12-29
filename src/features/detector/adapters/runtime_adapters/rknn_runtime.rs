@@ -16,9 +16,8 @@ use rknpu2::{
 use rknpu2::api::linked::LinkedAPI;
 
 use crate::core::afora_error::AforaError;
-use crate::features::detector::application::helpers::{bytes_to_f32, f32_slice_to_bytes};
 use crate::features::detector::ports::inference_runtime::{InferenceRuntime, InferenceRuntimeConfig};
-use crate::features::detector::ports::tensor_base::{QuantParams, TensorDType, TensorLayout, TensorSpec};
+use crate::features::detector::ports::tensor_base::{QuantParams, TensorDType, TensorData, TensorLayout, TensorSpec};
 use crate::features::detector::ports::tensor_input::TensorInput;
 use crate::features::detector::ports::tensor_output::TensorOutput;
 use crate::stacktrace;
@@ -115,14 +114,15 @@ impl InferenceRuntime for RknnRuntime {
         // Fase 1: prep en CPU (conversión de dtype + construcción del Input) — no debería
         // ser representativa, si aparece pesada aquí es una señal de conversión de datos costosa
         // Solo se allocatea si el dtype es F32; para I8 esto queda en None sin costo extra
-        let f32_buf: Option<Vec<f32>> = match self.input_spec.dtype {
-            TensorDType::F32 => Some(bytes_to_f32(&input.data)),
+        let f32_buf = match self.input_spec.dtype {
+            TensorDType::F32 => Some(input.data.as_f32()),
             _ => None,
         };
+        let input_bytes = input.data.as_bytes();
 
         let rknn_input = stacktrace!("input_prep", "runtime_inference", {
         let buf_view = match self.input_spec.dtype {
-            TensorDType::I8 => BufView::I8(as_i8_slice(&input.data)),
+            TensorDType::I8 => BufView::I8(as_i8_slice(&input_bytes)),
             TensorDType::F32 => BufView::F32(f32_buf.as_ref().unwrap()),
             TensorDType::U8 => unreachable!(
                 "RknnRuntime::load nunca produce input_spec con dtype U8"
@@ -163,7 +163,7 @@ impl InferenceRuntime for RknnRuntime {
 
         Ok(TensorOutput::new(vec![(
             "output0".to_string(),
-            f32_slice_to_bytes(&logits),
+            TensorData::F32(logits),
             self.output_spec.clone(),
         )]))
     }

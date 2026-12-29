@@ -1,5 +1,5 @@
 use crate::core::afora_error::AforaError;
-use crate::features::detector::application::helpers::{bytes_to_f32, non_max_suppression};
+use crate::features::detector::application::helpers::non_max_suppression;
 use crate::features::detector::domain::detection::{BoundingBox, Detection};
 use crate::features::detector::domain::preprocess_spec::PreprocessSpec;
 use crate::features::detector::ports::model_family::ModelFamily;
@@ -60,7 +60,7 @@ impl Postprocessor for YolosPostprocessor {
         }
     }
     fn postprocess(&self, output: TensorOutput, original_size: (u32, u32)) -> Result<Vec<Vec<Detection>>, AforaError> {
-        let (_, raw_bytes, spec) = output
+        let (_, raw, spec) = output
             .tensors
             .first()
             .ok_or_else(|| AforaError::PostprocessError("The model returned no output tensors.".into()))?;
@@ -72,7 +72,7 @@ impl Postprocessor for YolosPostprocessor {
             )));
         }
 
-        let data = bytes_to_f32(raw_bytes);
+        let data = raw.as_f32();
 
         let batch = spec.shape[0] as usize;
         let num_attrs = spec.shape[1] as usize;

@@ -112,13 +112,9 @@ impl PreprocessingEngine {
                 })
             })?;
 
-        let bytes = stacktrace!("convert_to_bytes", "preprocessing", {
-            f32_slice_to_bytes(&buffer)
-        });
-
         let spec = self.build_output_spec_nchw(batch_size, target_spec);
 
-        Ok(TensorInput::new(bytes, spec))
+        Ok(TensorInput::from_f32(buffer, spec))
     }
 
     fn process_batch_u8_nhwc(
@@ -245,15 +241,6 @@ impl PreprocessingEngine {
 }
 
 #[inline]
-fn f32_slice_to_bytes(slice: &[f32]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(slice.len() * 4);
-    for &val in slice {
-        bytes.extend_from_slice(&val.to_le_bytes());
-    }
-    bytes
-}
-
-#[inline]
 fn i8_slice_to_bytes(slice: &[i8]) -> Vec<u8> {
     slice.iter().map(|&v| v as u8).collect()
 }
@@ -290,7 +277,7 @@ mod tests {
         let result = engine.process_batch(&[frame], &spec).unwrap();
 
         assert_eq!(result.spec.shape[0], 1);
-        assert_eq!(result.data.len(), 1 * 3 * 640 * 640 * 4);
+        assert_eq!(result.data.as_f32().len(), 3 * 640 * 640);
     }
 
     #[test]
@@ -309,7 +296,7 @@ mod tests {
         let result = engine.process_batch(&frames, &spec).unwrap();
 
         assert_eq!(result.spec.shape[0], 4);
-        assert_eq!(result.data.len(), 4 * 320 * 320 * 3);
+        assert_eq!(result.data.as_bytes().len(), 4 * 320 * 320 * 3);
     }
 
     #[test]

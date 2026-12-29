@@ -83,7 +83,7 @@ pub fn postprocess_boxes_and_class_scores(
     scale: (f32, f32),
     original_size: (u32, u32),
 ) -> Result<Vec<Vec<Detection>>, AforaError> {
-    let [(_, box_bytes, box_spec), (_, score_bytes, score_spec), ..] = output.tensors.as_slice() else {
+    let [(_, box_data, box_spec), (_, score_data, score_spec), ..] = output.tensors.as_slice() else {
         return Err(AforaError::PostprocessError(format!(
             "se esperaban 2 salidas (cajas y puntajes) y llegaron {}",
             output.tensors.len()
@@ -96,8 +96,8 @@ pub fn postprocess_boxes_and_class_scores(
         )));
     }
     let (batch, anchors, classes) = (bs[0] as usize, bs[1] as usize, ss[1] as usize);
-    let boxes = bytes_to_f32(box_bytes);
-    let scores = bytes_to_f32(score_bytes);
+    let boxes = box_data.as_f32();
+    let scores = score_data.as_f32();
     let (w, h) = (original_size.0 as f32, original_size.1 as f32);
 
     let mut out = Vec::with_capacity(batch);
@@ -131,10 +131,10 @@ pub fn postprocess_boxes_and_class_scores(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::features::detector::ports::tensor_base::{TensorDType, TensorLayout, TensorSpec};
+    use crate::features::detector::ports::tensor_base::{TensorDType, TensorData, TensorLayout, TensorSpec};
 
-    fn tensor(name: &str, shape: Vec<i64>, data: &[f32]) -> (String, Vec<u8>, TensorSpec) {
-        (name.into(), f32_slice_to_bytes(data), TensorSpec::new(shape, TensorDType::F32, TensorLayout::Nchw))
+    fn tensor(name: &str, shape: Vec<i64>, data: &[f32]) -> (String, TensorData, TensorSpec) {
+        (name.into(), TensorData::F32(data.to_vec()), TensorSpec::new(shape, TensorDType::F32, TensorLayout::Nchw))
     }
 
     #[test]

@@ -1,29 +1,33 @@
 use crate::core::afora_error::AforaError;
 use crate::features::detector::adapters::preprocessor_adapters::cpu::lut::NORM_F32_LUT;
-use crate::features::detector::ports::tensor_base::{TensorDType, TensorLayout, TensorSpec};
+use crate::features::detector::ports::tensor_base::{TensorDType, TensorData, TensorLayout, TensorSpec};
 
 /// Tensor de entrada ya preprocesado por el ModelPipeline, listo para
-/// que el InferenceRuntime lo ejecute. Los datos viajan como bytes crudos
-/// más su spec, para no forzar un tipo único (f32) entre runtimes distintos.
+/// que el InferenceRuntime lo ejecute: f32 para ONNX, bytes para RKNN, más su spec.
 #[derive(Debug, Clone)]
 pub struct TensorInput {
-    pub data: Vec<u8>,
+    pub data: TensorData,
     pub spec: TensorSpec,
 }
 
 impl TensorInput {
+    /// Tensor de bytes crudos (u8 o i8).
     pub fn new(data: Vec<u8>, spec: TensorSpec) -> Self {
-        Self { data, spec }
+        Self { data: TensorData::Bytes(data), spec }
+    }
+
+    pub fn from_f32(data: Vec<f32>, spec: TensorSpec) -> Self {
+        Self { data: TensorData::F32(data), spec }
     }
 
     /// Tensor de ceros del tamaño esperado por un spec — útil para warmup.
     pub fn zeros(spec: &TensorSpec) -> Self {
         let element_count: i64 = spec.shape.iter().map(|d| d.max(&1)).product();
-        let byte_size = match spec.dtype {
-            TensorDType::F32 => element_count as usize * 4,
-            TensorDType::U8 | TensorDType::I8 => element_count as usize,
+        let data = match spec.dtype {
+            TensorDType::F32 => TensorData::F32(vec![0.0; element_count as usize]),
+            TensorDType::U8 | TensorDType::I8 => TensorData::Bytes(vec![0u8; element_count as usize]),
         };
-        Self { data: vec![0u8; byte_size], spec: spec.clone() }
+        Self { data, spec: spec.clone() }
     }
 
     pub fn from_rgb(
@@ -70,10 +74,7 @@ impl TensorInput {
 
         debug_assert_eq!(rgb.len(), (width * height * 3) as usize);
 
-        Ok(Self {
-            data: rgb.to_vec(),
-            spec,
-        })
+        Ok(Self::new(rgb.to_vec(), spec))
     }
 
     fn from_rgb_u8_nchw(
@@ -94,10 +95,7 @@ impl TensorInput {
             out[plane * 2 + i] = rgb[s + 2];
         }
 
-        Ok(Self {
-            data: out,
-            spec,
-        })
+        Ok(Self::new(out, spec))
     }
 
     fn from_rgb_i8_nhwc(
@@ -115,10 +113,7 @@ impl TensorInput {
             out.push((v as i16 - 128) as u8);
         }
 
-        Ok(Self {
-            data: out,
-            spec,
-        })
+        Ok(Self::new(out, spec))
     }
 
     fn from_rgb_i8_nchw(
@@ -140,10 +135,7 @@ impl TensorInput {
             out[plane * 2 + i] = (rgb[s + 2] as i16 - 128) as u8;
         }
 
-        Ok(Self {
-            data: out,
-            spec,
-        })
+        Ok(Self::new(out, spec))
     }
 
     fn from_rgb_f32_nchw(
@@ -154,8 +146,6 @@ impl TensorInput {
     ) -> Result<Self, AforaError> {
 
         let plane = (width * height) as usize;
-
-        let mut out = Vec::with_capacity(plane * 3 * 4);
 
         let mut r = vec![0f32; plane];
         let mut g = vec![0f32; plane];
@@ -169,21 +159,9 @@ impl TensorInput {
             b[i] = NORM_F32_LUT[rgb[s + 2] as usize];
         }
 
-        for v in r {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-
-        for v in g {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-
-        for v in b {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-
-        Ok(Self {
-            data: out,
-            spec,
-        })
+        let mut out = r;
+        out.extend_from_slice(&g);
+        out.extend_from_slice(&b);
+        Ok(Self::from_f32(out, spec))
     }
 }
