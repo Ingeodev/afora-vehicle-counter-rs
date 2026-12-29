@@ -5,7 +5,7 @@ use crate::core::afora_error::AforaError;
 use crate::features::detector::application::detector::Detector;
 use crate::features::detector::domain::preprocess_fallback::PreprocessFallbackPolicy;
 use crate::features::detector::ports::inference_runtime::{
-    CpuOptions, CudaOptions, InferenceRuntimeConfig, RuntimeOptions,
+    CpuOptions, CudaOptions, TensorRtOptions, InferenceRuntimeConfig, RuntimeOptions,
 };
 use crate::features::detector::ports::postprocessor::PostprocessorConfig;
 use crate::features::detector::ports::preprocessor::PreprocessorConfig;
@@ -113,9 +113,16 @@ impl JobRunner {
                 model_path: det.model.clone(),
                 options: RuntimeOptions {
                     cpu: CpuOptions { num_threads: rt.threads },
-                    cuda: (rt.device == Device::Cuda).then_some(CudaOptions {
+                    cuda: (rt.device == Device::Cuda).then(|| CudaOptions {
                         device_id: rt.device_id,
                         allow_cpu_fallback: rt.allow_cpu_fallback,
+                        tensorrt: rt.tensorrt.as_ref().map(|trt| TensorRtOptions {
+                            fp16: trt.fp16,
+                            cache_dir: trt.cache_dir.clone().unwrap_or_else(|| {
+                                det.model.parent().unwrap_or(Path::new(".")).join("trt_cache")
+                            }),
+                            max_batch: det.batch_size,
+                        }),
                     }),
                 },
             },
@@ -332,6 +339,8 @@ fn run_info(cfg: &JobConfig) -> Result<aftrk::RunInfo, AforaError> {
     let model = &cfg.detection.model;
     let provider = if cfg!(feature = "rk3588") {
         "rknn"
+    } else if cfg.detection.runtime.device == Device::Cuda && cfg.detection.runtime.tensorrt.is_some() {
+        "onnx-tensorrt"
     } else if cfg.detection.runtime.device == Device::Cuda {
         "onnx-cuda"
     } else {

@@ -194,6 +194,20 @@ pub struct RuntimeConfig {
     /// Con `device: cuda`, permite seguir en CPU si CUDA no carga. Por defecto falla.
     #[serde(default)]
     pub allow_cpu_fallback: bool,
+    /// Con `device: cuda`, ejecuta con TensorRT (necesita las bibliotecas de TensorRT 10).
+    #[serde(default)]
+    pub tensorrt: Option<TensorRtConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TensorRtConfig {
+    /// Cálculo en FP16: más rápido, pero las detecciones ya no son idénticas a las de f32.
+    #[serde(default)]
+    pub fp16: bool,
+    /// Motores compilados; compilar uno tarda minutos. Por defecto `trt_cache/` junto al modelo.
+    #[serde(default)]
+    pub cache_dir: Option<PathBuf>,
 }
 
 impl Default for RuntimeConfig {
@@ -204,6 +218,7 @@ impl Default for RuntimeConfig {
             device_id: 0,
             threads: default_threads(),
             allow_cpu_fallback: false,
+            tensorrt: None,
         }
     }
 }

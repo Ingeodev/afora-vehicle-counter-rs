@@ -52,5 +52,15 @@ pub struct CudaOptions {
     pub device_id: i32,
     /// Si CUDA no carga: `false` (por defecto) falla al cargar; `true` sigue en CPU.
     pub allow_cpu_fallback: bool,
+    /// `Some` para ejecutar con TensorRT; lo que no pueda queda en CUDA.
+    pub tensorrt: Option<TensorRtOptions>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TensorRtOptions {
+    pub fp16: bool,
+    pub cache_dir: std::path::PathBuf,
+    /// Lote máximo del perfil de formas: el motor se compila para lotes de 1 hasta este.
+    pub max_batch: u32,
 }
  

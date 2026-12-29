@@ -5,6 +5,7 @@ use ort::io_binding::IoBinding;
 use ort::memory::{AllocationDevice, Allocator, AllocatorType, MemoryInfo, MemoryType};
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::{Session, SessionOutputs};
+use ort::tensor::{PrimitiveTensorElementType, TensorElementType};
 use ort::value::{Tensor, TensorRef, ValueType};
 use crate::core::afora_error::AforaError;
 use crate::features::detector::ports::inference_runtime::{InferenceRuntime, InferenceRuntimeConfig, RuntimeOptions};
@@ -16,7 +17,7 @@ use crate::stacktrace;
 
 pub struct OnnxRuntime {
     session: Session,
-    /// Entrada de la imagen: la de rango 4 (NCHW).
+    /// Entrada de la imagen: la de rango 4 (NCHW en f32, NHWC en u8).
     image_name: String,
     input_names: Vec<String>,
     output_names: Vec<String>,
@@ -30,12 +31,14 @@ pub struct OnnxRuntime {
 /// en vez de pasar por un búfer intermedio, y las entradas se reservan una sola vez.
 /// Medido en una RTX 3090 con lote 16: la copia desde memoria normal costaba ~30 ms.
 ///
-/// shortcut: el preprocesado aún escribe en su propio Vec y aquí se copia (~7 ms por
-/// lote); que escriba directo en el búfer fijado exige que el runtime se lo preste.
+/// shortcut: el preprocesado aún escribe en su propio Vec y aquí se copia (~7 ms por lote
+/// en f32, ~2 ms en u8); que escriba directo en el búfer fijado exige que el runtime se lo
+/// preste.
 struct PinnedIo {
     binding: IoBinding,
     /// Por nombre de entrada; se rehace si cambia la forma (el último lote, más corto).
-    inputs: HashMap<String, Tensor<f32>>,
+    inputs_f32: HashMap<String, Tensor<f32>>,
+    inputs_u8: HashMap<String, Tensor<u8>>,
     output_info: MemoryInfo,
     /// Lote para el que las salidas están enlazadas a búferes propios. Sin ellos ORT
     /// reserva y libera ~44 MB de memoria fijada en cada lote (~25 ms en una RTX 3090).
@@ -58,7 +61,14 @@ impl PinnedIo {
         for name in output_names {
             binding.bind_output_to_device(name.as_str(), &output_info)?;
         }
-        Ok(Self { binding, inputs: HashMap::new(), output_info, outputs_for_batch: None, allocator })
+        Ok(Self {
+            binding,
+            inputs_f32: HashMap::new(),
+            inputs_u8: HashMap::new(),
+            output_info,
+            outputs_for_batch: None,
+            allocator,
+        })
     }
 
     /// Antes de correr un lote: si las salidas no están hechas para este tamaño de lote,
@@ -87,14 +97,29 @@ impl PinnedIo {
     }
 
     /// Copia la entrada a su búfer fijado y la enlaza.
-    fn bind(&mut self, name: &str, shape: &[i64], data: &[f32]) -> ort::Result<()> {
-        if self.inputs.get(name).is_none_or(|t| &t.shape()[..] != shape) {
-            self.inputs.insert(name.to_string(), Tensor::<f32>::new(&self.allocator, shape.to_vec())?);
+    fn bind(&mut self, name: &str, input: &TensorInput) -> ort::Result<()> {
+        let shape = &input.spec.shape;
+        match input.spec.dtype {
+            TensorDType::U8 => bind_pinned(&self.allocator, &mut self.binding, &mut self.inputs_u8, name, shape, &input.data.as_bytes()),
+            _ => bind_pinned(&self.allocator, &mut self.binding, &mut self.inputs_f32, name, shape, &input.data.as_f32()),
         }
-        let tensor = self.inputs.get_mut(name).expect("recién insertado");
-        tensor.extract_tensor_mut().1.copy_from_slice(data);
-        self.binding.bind_input(name, tensor)
     }
+}
+
+fn bind_pinned<T: PrimitiveTensorElementType + Copy + std::fmt::Debug>(
+    allocator: &Allocator,
+    binding: &mut IoBinding,
+    inputs: &mut HashMap<String, Tensor<T>>,
+    name: &str,
+    shape: &[i64],
+    data: &[T],
+) -> ort::Result<()> {
+    if inputs.get(name).is_none_or(|t| &t.shape()[..] != shape) {
+        inputs.insert(name.to_string(), Tensor::<T>::new(allocator, shape.to_vec())?);
+    }
+    let tensor = inputs.get_mut(name).expect("recién insertado");
+    tensor.extract_tensor_mut().1.copy_from_slice(data);
+    binding.bind_input(name, tensor)
 }
 
 impl OnnxRuntime {
@@ -105,7 +130,7 @@ impl OnnxRuntime {
 
         let session = Session::builder()
             .map_err(|e| AforaError::RuntimeLoadError(e.to_string()))?
-            .with_execution_providers(Self::execution_providers(&config.options)?)
+            .with_execution_providers(Self::execution_providers(&config)?)
             .map_err(|e| AforaError::RuntimeLoadError(e.to_string()))?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| AforaError::RuntimeLoadError(e.to_string()))?
@@ -120,7 +145,7 @@ impl OnnxRuntime {
             .inputs
             .iter()
             .find(|i| matches!(&i.input_type, ValueType::Tensor { shape, .. } if shape.len() == 4))
-            .ok_or_else(|| AforaError::RuntimeLoadError("el modelo no declara una entrada de imagen [N, C, H, W]".into()))?;
+            .ok_or_else(|| AforaError::RuntimeLoadError("el modelo no declara una entrada de imagen de rango 4".into()))?;
         let output_meta = session
             .outputs
             .first()
@@ -154,12 +179,17 @@ impl OnnxRuntime {
     /// Proveedores en orden de prioridad. Si se pide CUDA, va primero y, salvo que la
     /// configuración permita el respaldo, falla al cargar si no está disponible en vez de
     /// pasar a CPU sin avisar.
-    fn execution_providers(options: &RuntimeOptions) -> Result<Vec<ExecutionProviderDispatch>, AforaError> {
-        let mut providers = Vec::with_capacity(2);
+    fn execution_providers(config: &InferenceRuntimeConfig) -> Result<Vec<ExecutionProviderDispatch>, AforaError> {
+        let options: &RuntimeOptions = &config.options;
+        let mut providers = Vec::with_capacity(3);
 
         if let Some(cuda) = &options.cuda {
             #[cfg(feature = "cuda")]
             {
+                if let Some(trt) = &cuda.tensorrt {
+                    let provider = Self::tensorrt_provider(config, cuda.device_id, trt)?;
+                    providers.push(if cuda.allow_cpu_fallback { provider } else { provider.error_on_failure() });
+                }
                 let provider = ort::execution_providers::CUDAExecutionProvider::default()
                     .with_device_id(cuda.device_id)
                     .build();
@@ -176,11 +206,62 @@ impl OnnxRuntime {
         Ok(providers)
     }
 
+    /// TensorRT con un perfil de formas de lote 1 a `max_batch`: sin él, ORT recompila el motor
+    /// (minutos) cada vez que aparece un lote de otro tamaño, como el último del video.
+    #[cfg(feature = "cuda")]
+    fn tensorrt_provider(
+        config: &InferenceRuntimeConfig,
+        device_id: i32,
+        trt: &crate::features::detector::ports::inference_runtime::TensorRtOptions,
+    ) -> Result<ExecutionProviderDispatch, AforaError> {
+        let load_err = |e: ort::Error| AforaError::RuntimeLoadError(format!("TensorRT: {e}"));
+        // Sesión solo para leer las entradas del modelo, sin optimizar.
+        let probe = Session::builder()
+            .and_then(|b| b.with_optimization_level(GraphOptimizationLevel::Disable))
+            .and_then(|b| b.commit_from_file(&config.model_path))
+            .map_err(load_err)?;
+        let mut shapes = Vec::new();
+        for input in &probe.inputs {
+            let ValueType::Tensor { shape, .. } = &input.input_type else { continue };
+            if shape.iter().skip(1).any(|&d| d < 0) {
+                return Err(AforaError::RuntimeLoadError(format!(
+                    "TensorRT: la entrada '{}' tiene dimensiones dinámicas además del lote ({shape:?})",
+                    input.name
+                )));
+            }
+            let rest: String = shape.iter().skip(1).map(|d| format!("x{d}")).collect();
+            shapes.push((input.name.clone(), rest));
+        }
+        let profile = |batch: u32| {
+            shapes.iter().map(|(name, rest)| format!("{name}:{batch}{rest}")).collect::<Vec<_>>().join(",")
+        };
+        std::fs::create_dir_all(&trt.cache_dir).map_err(|e| {
+            AforaError::RuntimeLoadError(format!("TensorRT: no se pudo crear {}: {e}", trt.cache_dir.display()))
+        })?;
+        let cache = trt.cache_dir.display().to_string();
+        Ok(ort::execution_providers::TensorRTExecutionProvider::default()
+            .with_device_id(device_id)
+            .with_fp16(trt.fp16)
+            .with_engine_cache(true)
+            .with_engine_cache_path(&cache)
+            .with_timing_cache(true)
+            .with_timing_cache_path(&cache)
+            .with_profile_min_shapes(profile(1))
+            .with_profile_opt_shapes(profile(trt.max_batch))
+            .with_profile_max_shapes(profile(trt.max_batch))
+            .build())
+    }
+
     /// Convierte el tipo de valor reportado por `ort` a nuestro `TensorSpec` de dominio.
-    /// Asume tensores simples f32 en layout NCHW — que es lo que exportan por defecto
-    /// tanto PaddleDetection (PP-YOLOE+) como Ultralytics (YOLO11) a ONNX.
+    /// f32 en NCHW es lo que exportan PaddleDetection (PP-YOLOE+) y Ultralytics (YOLO11);
+    /// u8 en NHWC es la imagen sin normalizar de los modelos de `scripts/models/u8_input.py`.
     fn tensor_spec_from_ort_type(value_type: &ValueType) -> Result<TensorSpec, AforaError> {
         match value_type {
+            ValueType::Tensor { ty: TensorElementType::Uint8, shape, .. } => Ok(TensorSpec::new(
+                shape.to_vec(),
+                TensorDType::U8,
+                TensorLayout::Nhwc,
+            )),
             ValueType::Tensor { shape, .. } => Ok(TensorSpec::new(
                 shape.to_vec(),
                 TensorDType::F32,
@@ -209,13 +290,12 @@ impl InferenceRuntime for OnnxRuntime {
                 "el modelo pide las entradas {expected:?} y la familia compilada entrega {given_names:?}"
             )));
         }
-        let views: Vec<_> = given.iter().map(|(_, input)| input.data.as_f32()).collect();
         let input_err = |name: &str, e: ort::Error| AforaError::InferenceError(format!("entrada '{name}': {e}"));
 
         if let Some(pinned) = &mut self.pinned {
             stacktrace!("ort_bind_inputs", "runtime_inference", {
-                for ((name, input), data) in given.iter().zip(&views) {
-                    pinned.bind(name, &input.spec.shape, data).map_err(|e| input_err(name, e))?;
+                for (name, input) in &given {
+                    pinned.bind(name, input).map_err(|e| input_err(name, e))?;
                 }
                 Ok::<_, AforaError>(())
             })?;
@@ -231,12 +311,26 @@ impl InferenceRuntime for OnnxRuntime {
             return Ok(output);
         }
 
-        // Vistas f32 sobre los datos del preprocesado: ORT los lee sin copiarlos antes.
-        let mut values = Vec::with_capacity(given.len());
-        for ((name, input), data) in given.iter().zip(&views) {
-            let tensor = TensorRef::from_array_view((input.spec.shape.clone(), &data[..]))
-                .map_err(|e| input_err(name, e))?;
-            values.push((*name, tensor));
+        // Vistas sobre los datos del preprocesado: ORT los lee sin copiarlos antes.
+        // as_f32 solo para las entradas f32: en las u8 convertiría 20 MB para nada.
+        let f32_views: Vec<_> = given
+            .iter()
+            .map(|(_, input)| (input.spec.dtype != TensorDType::U8).then(|| input.data.as_f32()))
+            .collect();
+        let mut values: Vec<(&str, ort::value::ValueRef<'_, ort::value::DynValueTypeMarker>)> = Vec::with_capacity(given.len());
+        for ((name, input), f32_data) in given.iter().zip(&f32_views) {
+            let shape = input.spec.shape.clone();
+            let value = match (input.spec.dtype, &input.data) {
+                (TensorDType::U8, TensorData::Bytes(bytes)) => {
+                    TensorRef::from_array_view((shape, &bytes[..])).map(|t| t.into_dyn())
+                }
+                _ => {
+                    let data = f32_data.as_deref().unwrap_or_default();
+                    TensorRef::from_array_view((shape, data)).map(|t| t.into_dyn())
+                }
+            }
+            .map_err(|e| input_err(name, e))?;
+            values.push((*name, value));
         }
         let outputs = self
             .session

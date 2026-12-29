@@ -14,7 +14,7 @@ aftrk = ["dep:aftrk"]
 
 # Backends: uno por compilación (ver src/feature_validation.rs).
 onnx = ["dep:ort"]
-cuda = ["onnx", "ort/cuda"]
+cuda = ["onnx", "ort/cuda", "ort/tensorrt"]
 rk3588 = [
     "dep:rga",
     "dep:rknpu2"

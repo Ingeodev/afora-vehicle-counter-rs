@@ -147,6 +147,9 @@ fn validate_runtime(cfg: &JobConfig, errors: &mut Vec<String>) {
             "detection.runtime.device: 'cuda' requiere compilar con la feature cuda (backend actual: {COMPILED_BACKEND})"
         ));
     }
+    if rt.tensorrt.is_some() && rt.device != Device::Cuda {
+        errors.push("detection.runtime.tensorrt: requiere device: cuda".into());
+    }
     if rt.threads == 0 {
         errors.push("detection.runtime.threads: debe ser al menos 1".into());
     }
