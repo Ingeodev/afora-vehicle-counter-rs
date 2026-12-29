@@ -8,3 +8,4 @@
 *.csv
 /.vast
 __pycache__/
+!tests/golden/*.csv
