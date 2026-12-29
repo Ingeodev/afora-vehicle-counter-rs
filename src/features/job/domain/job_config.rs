@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::shared::domain::overlay::VisualizationConfig;
+use crate::features::detector::domain::preprocess_spec::ResizeFilter;
 
 /// Descripción completa de un procesamiento. YAML, JSON y la línea de comandos son tres
 /// formas de llenarla; el resto de la librería solo ve la estructura ya validada.
@@ -43,6 +44,10 @@ pub struct InputConfig {
     /// `false` fuerza la CPU (p. ej. para comparar o si NVDEC está ocupado).
     #[serde(default = "default_true")]
     pub nvdec: bool,
+    /// Procesa 1 de cada `frame_step` frames (1 = todos). Los demás se decodifican, porque
+    /// HEVC los necesita como referencia, pero no se convierten ni se detectan.
+    #[serde(default = "default_frame_step")]
+    pub frame_step: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -123,6 +128,9 @@ pub struct DetectionConfig {
     /// tabla `classes` del `.aftrk`.
     #[serde(default)]
     pub classes: Option<Vec<String>>,
+    /// Reemplaza el filtro de redimensionado de la familia del modelo.
+    #[serde(default)]
+    pub resize_filter: Option<ResizeFilter>,
 }
 
 impl DetectionConfig {
@@ -358,6 +366,7 @@ pub enum OnError {
 
 fn default_version() -> u32 { 1 }
 fn default_true() -> bool { true }
+fn default_frame_step() -> u32 { 1 }
 fn default_extensions() -> Vec<String> {
     ["mp4", "mkv", "avi", "mov", "dav"].iter().map(|e| e.to_string()).collect()
 }

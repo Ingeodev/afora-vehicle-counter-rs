@@ -125,10 +125,15 @@ impl Detector {
         preprocess_tensor_spec.shape[2] = postprocessor_config.input_side as i64;
         preprocess_tensor_spec.shape[1] = postprocessor_config.input_side as i64;
 
+        let mut family = PostprocessorImpl::preprocess_spec();
+        if let Some(filter) = preprocessor_config.filter {
+            family.filter = filter;
+        }
         let preprocessor = PreprocessorImpl::create(PreprocessorConfig {
             target_spec: Arc::new(preprocess_tensor_spec),
             fallback: preprocessor_config.fallback,
-            family: PostprocessorImpl::preprocess_spec(),
+            family,
+            filter: None,
         });
 
         let input_side = postprocessor_config.input_side;

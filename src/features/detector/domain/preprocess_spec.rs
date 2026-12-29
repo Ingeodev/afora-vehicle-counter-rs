@@ -16,10 +16,17 @@ pub enum ResizeMode {
     Stretch,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// En la configuración: `detection.resize_filter` (bilinear | linear | cubic | nearest).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ResizeFilter {
+    /// Convolución bilineal: promedia el área al reducir (más suave y más cara).
     Bilinear,
+    /// Interpolación bilineal de 2x2, como cv2 INTER_LINEAR.
+    Linear,
     Cubic,
+    /// Vecino más cercano: el más barato.
+    Nearest,
 }
 
 impl PreprocessSpec {

@@ -1,0 +1,29 @@
+# Fase 2 del plan (docs/informes/plan_superficie.md): una variable a la vez alrededor de la base.
+# Base: 2 videos, batch 8, 640, bicúbico, todos los frames, f32. warm_* solo calienta la caché de TensorRT.
+base|bench/configs/ppyoloe_s_cuda.yaml|2|
+n1|bench/configs/ppyoloe_s_cuda.yaml|1|
+n3|bench/configs/ppyoloe_s_cuda.yaml|3|
+n4|bench/configs/ppyoloe_s_cuda.yaml|4|
+s384|bench/configs/ppyoloe_s_cuda.yaml|2|--set detection.input_size=384 --set detection.model=./assets/models/ppyoloe_plus_s/ppyoloe_plus_crn_s_80e_coco_s384.onnx
+s448|bench/configs/ppyoloe_s_cuda.yaml|2|--set detection.input_size=448 --set detection.model=./assets/models/ppyoloe_plus_s/ppyoloe_plus_crn_s_80e_coco_s448.onnx
+s512|bench/configs/ppyoloe_s_cuda.yaml|2|--set detection.input_size=512 --set detection.model=./assets/models/ppyoloe_plus_s/ppyoloe_plus_crn_s_80e_coco_s512.onnx
+s576|bench/configs/ppyoloe_s_cuda.yaml|2|--set detection.input_size=576 --set detection.model=./assets/models/ppyoloe_plus_s/ppyoloe_plus_crn_s_80e_coco_s576.onnx
+s704|bench/configs/ppyoloe_s_cuda.yaml|2|--set detection.input_size=704 --set detection.model=./assets/models/ppyoloe_plus_s/ppyoloe_plus_crn_s_80e_coco_s704.onnx
+s768|bench/configs/ppyoloe_s_cuda.yaml|2|--set detection.input_size=768 --set detection.model=./assets/models/ppyoloe_plus_s/ppyoloe_plus_crn_s_80e_coco_s768.onnx
+k2|bench/configs/ppyoloe_s_cuda.yaml|2|--set input.frame_step=2
+k3|bench/configs/ppyoloe_s_cuda.yaml|2|--set input.frame_step=3
+k4|bench/configs/ppyoloe_s_cuda.yaml|2|--set input.frame_step=4
+k5|bench/configs/ppyoloe_s_cuda.yaml|2|--set input.frame_step=5
+k6|bench/configs/ppyoloe_s_cuda.yaml|2|--set input.frame_step=6
+k8|bench/configs/ppyoloe_s_cuda.yaml|2|--set input.frame_step=8
+f_linear|bench/configs/ppyoloe_s_cuda.yaml|2|--set detection.resize_filter=linear
+f_nearest|bench/configs/ppyoloe_s_cuda.yaml|2|--set detection.resize_filter=nearest
+f_bilinear|bench/configs/ppyoloe_s_cuda.yaml|2|--set detection.resize_filter=bilinear
+b4|bench/configs/ppyoloe_s_cuda.yaml|2|--set detection.batch_size=4
+b16|bench/configs/ppyoloe_s_cuda.yaml|2|--set detection.batch_size=16
+t1|bench/configs/ppyoloe_s_cuda.yaml|2|--set detection.runtime.threads=1
+t8|bench/configs/ppyoloe_s_cuda.yaml|2|--set detection.runtime.threads=8
+c8|bench/configs/ppyoloe_s_cuda.yaml|2|--set pipeline.channel_capacity=8
+c128|bench/configs/ppyoloe_s_cuda.yaml|2|--set pipeline.channel_capacity=128
+warm_trt|bench/configs/ppyoloe_s_trt_fp16.yaml|1|
+trt|bench/configs/ppyoloe_s_trt_fp16.yaml|2|

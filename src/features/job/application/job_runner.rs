@@ -106,9 +106,10 @@ impl JobRunner {
         let det = &self.cfg.detection;
         let rt = &det.runtime;
         let mut detector = Detector::new(
-            PreprocessorConfig::new(PreprocessFallbackPolicy::Error(
-                "Error en preprocesamiento".to_string(),
-            )),
+            PreprocessorConfig {
+                filter: det.resize_filter,
+                ..PreprocessorConfig::new(PreprocessFallbackPolicy::Error("Error en preprocesamiento".to_string()))
+            },
             InferenceRuntimeConfig {
                 model_path: det.model.clone(),
                 options: RuntimeOptions {
@@ -195,7 +196,12 @@ impl JobRunner {
                 PipelineMode::Sequential => ExecutionMode::Sequential,
                 PipelineMode::Staged => ExecutionMode::Staged,
             })
-            .set_media_source(MediaSourceChoice::Video { path: video.to_path_buf(), max_frames, nvdec: cfg.input.nvdec })
+            .set_media_source(MediaSourceChoice::Video {
+                path: video.to_path_buf(),
+                max_frames,
+                nvdec: cfg.input.nvdec,
+                frame_step: cfg.input.frame_step,
+            })
             .set_detector(detector)
             .set_video_info(info)
             .set_channel_capacity(cfg.pipeline.channel_capacity)

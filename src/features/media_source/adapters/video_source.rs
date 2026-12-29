@@ -27,6 +27,8 @@ pub struct VideoSource {
     finished: bool,
     frame_limit: Option<i32>, // Por defecto sin límite
     frames_yielded: i32, // Inicia en 0
+    /// Se entrega 1 de cada `frame_step` frames decodificados.
+    frame_step: u64,
     time: PtsClock,
 }
 
@@ -112,6 +114,7 @@ impl VideoSource {
             finished: false,
             frames_yielded: 0,
             frame_limit: None,
+            frame_step: 1,
             time: PtsClock {
                 time_base,
                 start,
@@ -128,13 +131,17 @@ impl VideoSource {
         self
     }
 
+    /// Entrega solo los frames cuyo índice es múltiplo de `step`; 0 cuenta como 1.
+    pub fn with_frame_step(mut self, step: u32) -> Self {
+        self.frame_step = u64::from(step.max(1));
+        self
+    }
+
     /// Drena todos los frames disponibles del decoder tras un send_packet/send_eof
     /// y los empuja ya convertidos a `Frame` en la cola interna.
     fn drain_decoder(&mut self) -> Result<(), AforaError> {
         let mut decoded = FfmpegVideoFrame::empty();
         while stacktrace!("decode", "media", self.decoder.receive_frame(&mut decoded).is_ok()) {
-            let data = self.to_rgb(&decoded)?;
-
             let (pts, repaired) =
                 resolve_pts(decoded.timestamp(), self.time.prev_pts, self.time.frame_duration);
             self.time.repaired += repaired as u64;
@@ -143,6 +150,11 @@ impl VideoSource {
 
             let index = self.time.next_index;
             self.time.next_index += 1;
+            // Los saltados se decodifican (son referencia de los siguientes) pero no se convierten.
+            if index % self.frame_step != 0 {
+                continue;
+            }
+            let data = self.to_rgb(&decoded)?;
 
             self.frame_queue.push_back(Frame {
                 index,

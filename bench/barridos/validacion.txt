@@ -1,0 +1,9 @@
+# Fase 4: candidatos de la superficie en otro tramo de 3 min (minutos 15 a 18) del mismo video.
+# n2_s640_k1 es la referencia de degradación en este tramo. *_trt: TensorRT FP16 (motor de 640 ya en caché).
+n2_s640_k1|bench/configs/ppyoloe_s_cuda.yaml|2|--set detection.input_size=640 --set detection.model=./assets/models/ppyoloe_plus_s/ppyoloe_plus_crn_s_80e_coco.onnx --set input.frame_step=1
+n3_s576_k1|bench/configs/ppyoloe_s_cuda.yaml|3|--set detection.input_size=576 --set detection.model=./assets/models/ppyoloe_plus_s/ppyoloe_plus_crn_s_80e_coco_s576.onnx --set input.frame_step=1
+n3_s640_k2|bench/configs/ppyoloe_s_cuda.yaml|3|--set detection.input_size=640 --set detection.model=./assets/models/ppyoloe_plus_s/ppyoloe_plus_crn_s_80e_coco.onnx --set input.frame_step=2
+n4_s704_k3|bench/configs/ppyoloe_s_cuda.yaml|4|--set detection.input_size=704 --set detection.model=./assets/models/ppyoloe_plus_s/ppyoloe_plus_crn_s_80e_coco_s704.onnx --set input.frame_step=3
+n4_s512_k3|bench/configs/ppyoloe_s_cuda.yaml|4|--set detection.input_size=512 --set detection.model=./assets/models/ppyoloe_plus_s/ppyoloe_plus_crn_s_80e_coco_s512.onnx --set input.frame_step=3
+n2_s640_k1_trt|bench/configs/ppyoloe_s_trt_fp16.yaml|2|--set input.frame_step=1
+n3_s640_k2_trt|bench/configs/ppyoloe_s_trt_fp16.yaml|3|--set input.frame_step=2

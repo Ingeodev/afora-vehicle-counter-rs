@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Optimización GPU de afora_vc: RTX 3090 frente a L4</title>
+<!--
+  Documento vivo: se edita a mano, no se genera. Cada gráfica es una lista de barras CSS.
+  Para actualizar una barra cambia --v (el valor) y el texto de .val; --max es el tope del eje.
+  Datos de origen: bench/vast/<fecha>_*/ (ignorado por git, solo en la máquina de pruebas).
+-->
+<style>
+  :root { color-scheme: light; --ink:#191919; --ink2:#666; --grid:#e6e6e6; --s1:#257de0; --s2:#f47230; --s3:#00b894; --neutral:#8a8a8a; }
+  body { font: 15px/1.55 system-ui, "DejaVu Sans", sans-serif; color: var(--ink); max-width: 1100px; margin: 2rem auto; padding: 0 1.2rem; }
+  h1 { font-size: 1.7rem; margin-bottom: .2rem; } h2 { margin-top: 2.2rem; border-bottom: 1px solid var(--grid); padding-bottom: .2rem; } h3 { margin-top: 1.4rem; }
+  .meta, figcaption, .note { color: var(--ink2); font-size: .85rem; }
+  table { border-collapse: collapse; width: 100%; font-size: .88rem; margin: .6rem 0; }
+  th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid var(--grid); vertical-align: top; }
+  th { border-bottom: 1.5px solid var(--ink2); } td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  code { font-size: .9em; }
+  figure { margin: 1.2rem 0; }
+  .box { border-left: 4px solid var(--s1); background: #f5f9fe; padding: .6rem 1rem; }
+  /* barras horizontales */
+  .chart { display: grid; gap: 6px; }
+  .row { display: grid; grid-template-columns: 15rem 1fr 4.5rem; align-items: center; gap: .6rem; font-size: .85rem; }
+  .row .lbl { text-align: right; color: var(--ink2); }
+  .track { position: relative; height: 16px; background: linear-gradient(90deg, var(--grid) 1px, transparent 1px) 0 0 / 25% 100%; }
+  .fill { display: block; height: 100%; width: calc(var(--v) * 100% / var(--max)); background: var(--c, var(--s1)); border-radius: 0 4px 4px 0; }
+  .val { font-variant-numeric: tabular-nums; }
+  .row:hover .lbl, .row:hover .val { color: var(--ink); font-weight: 600; }
+  .pair .track { height: auto; display: grid; gap: 2px; } .pair .fill { height: 11px; }
+  .pair .val { line-height: 13px; font-size: .8rem; }
+  .legend { display: flex; gap: 1.2rem; font-size: .82rem; color: var(--ink2); margin-bottom: .4rem; }
+  .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: .35rem; vertical-align: -1px; }
+  .c1 { --c: var(--s1); } .c2 { --c: var(--s2); } .c3 { --c: var(--s3); } .cn { --c: var(--neutral); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; } .grid2 .row { grid-template-columns: 8rem 1fr 4rem; }
+  @media (max-width: 640px) { .row { grid-template-columns: 8rem 1fr 4rem; } .grid2 { grid-template-columns: 1fr; } }
+  .par { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin: .6rem 0; } .par > div { height: 280px; }
+  .sup { gap: .5rem; } .sup > div { height: 430px; }
+  .tol button { font: inherit; padding: .2rem .7rem; margin-left: .3rem; border: 1px solid var(--grid); background: #fff; border-radius: 4px; cursor: pointer; }
+  .tol button.activo { background: var(--s1); color: #fff; border-color: var(--s1); }
+</style>
+</head>
+<body>
+
+<h1>Optimización del procesamiento en GPU de afora_vc</h1>
+<p class="meta">Informe de investigación: RTX 3090 frente a NVIDIA L4 y elección de la máquina principal para 72 horas de video.<br>
+Rama <code>cuda</code> · actualizado el 29 de diciembre de 2026 · commits 2565c85 a 1ccb115 · versión PDF anterior en el commit 1ccb115.</p>
+
+<h2>Resumen</h2>
+<p>Partimos de 1,5x (1,5 segundos de video por cada segundo de proceso) y llegamos a <b>19,9x en la RTX 3090</b> y <b>19,8x en la L4</b>. Las dos máquinas tardarían lo mismo, unas <b>3,6 horas</b>, en procesar 72 horas de video en 144 archivos de 30 minutos. Con los precios medidos en Vast.ai, la 3090 cuesta <b>$1,07</b> y la L4 <b>$1,27</b>.</p>
+<p class="box"><b>Recomendación: usar la RTX 3090 como máquina principal</b>, porque es un 16 % más barata, da el mismo tiempo total y produce resultados idénticos a la referencia en precisión f32. La L4 queda como alternativa y como candidata a futuro: tiene NVDEC funcional y le sobra la mitad de la GPU.<br>
+<b>Tamaño de batch:</b> no es una palanca. Entre 4 y 32 la velocidad varía menos que el ruido de medición, porque el límite es la CPU (sección 5).<br>
+<b>Superficies (secciones 9 a 12):</b> de 8 variables, solo 4 mueven el tiempo: videos en paralelo, tamaño de entrada, salto de frames y TensorRT. La configuración recomendada es <b>2 videos, 640 px, todos los frames y TensorRT FP16</b>: 21,4x, un 14 % más rápida que la base, con un 0,4 % de degradación. Saltar 1 de cada 2 frames llega a 27,7x, pero con un 7 % de degradación.</p>
+
+<h2>1. Contexto y método</h2>
+<table>
+  <tr><th>Elemento</th><th>RTX 3090</th><th>NVIDIA L4</th></tr>
+  <tr><td>Proveedor y región</td><td>Vast.ai, República Checa</td><td>Vast.ai, Irlanda (instancia destruida)</td></tr>
+  <tr><td>CPU disponible</td><td>16 vCPU, EPYC 7452</td><td>~12,8 núcleos efectivos, EPYC 7282</td></tr>
+  <tr><td>Precio medido</td><td>$0,295/h (puja interrumpible)</td><td>$0,35/h (bajo demanda)</td></tr>
+  <tr><td>NVDEC</td><td>No disponible en ese host (error del driver en host multi-GPU)</td><td>Funciona: 4 motores</td></tr>
+  <tr><td>Videos de prueba</td><td>30 min, 2560x1440 HEVC, 27 016 frames; clip de 3 min para el barrido de batch</td><td>Clip de 3 min del mismo video, 2 701 frames</td></tr>
+</table>
+<p>Modelo PP-YOLOE+ s (COCO), lotes de 16 imágenes salvo en el barrido, pipeline por etapas de 4 hilos (lector, preproceso, detector y tracking) y sin escribir el video de salida. La <b>velocidad</b> es la duración del video dividida entre el tiempo de proceso. Los tiempos por etapa salen del perfilado integrado: la mediana (p50) sobre una muestra de 80 frames.</p>
+<p><b>Control de precisión.</b> Después de cada cambio comparamos el archivo de resultados <code>.aftrk</code> con la referencia: todos los tracks y todos sus puntos. En la 3090 todas las optimizaciones dieron un resultado byte a byte idéntico (3 735 tracks, 381 812 líneas). En la L4, NVDEC y la entrada u8 también son idénticos a la decodificación por CPU.</p>
+
+<h2>2. Optimizaciones aplicadas (RTX 3090)</h2>
+<figure>
+  <div class="chart c1" style="--max:20">
+    <div class="row"><span class="lbl">Base (clip 1 min)</span><span class="track"><span class="fill" style="--v:1.5"></span></span><span class="val">1,5x</span></div>
+    <div class="row"><span class="lbl">Hilos del decodificador</span><span class="track"><span class="fill" style="--v:3.2"></span></span><span class="val">3,2x</span></div>
+    <div class="row"><span class="lbl">f32 + memoria fijada + postproceso aparte</span><span class="track"><span class="fill" style="--v:9.3"></span></span><span class="val">9,3x</span></div>
+    <div class="row"><span class="lbl">Salidas reutilizadas + etapa de preproceso</span><span class="track"><span class="fill" style="--v:10.8"></span></span><span class="val">10,8x</span></div>
+    <div class="row"><span class="lbl">Pool f32</span><span class="track"><span class="fill" style="--v:11.0"></span></span><span class="val">11,0x</span></div>
+    <div class="row"><span class="lbl">Conversión RGB por franjas (muestra)</span><span class="track"><span class="fill" style="--v:15.6"></span></span><span class="val">15,6x</span></div>
+    <div class="row"><span class="lbl">2 videos en paralelo</span><span class="track"><span class="fill" style="--v:19.9"></span></span><span class="val">19,9x</span></div>
+  </div>
+  <figcaption>Figura 1. Velocidad tras cada optimización en la RTX 3090, video de 30 minutos (la base se midió con un clip de 1 minuto).</figcaption>
+</figure>
+<table>
+  <tr><th>Paso</th><th>Qué cambió</th><th>Evidencia</th></tr>
+  <tr><td>Hilos del decodificador</td><td>Se dejó que FFmpeg eligiera los hilos de decodificación HEVC (antes se usaba 1 solo).</td><td>560 s para 30 min (3,2x)</td></tr>
+  <tr><td>Tensores f32, memoria fijada e IoBinding</td><td>Entrada y salida en memoria CUDA fijada; el postproceso pasa al hilo de tracking.</td><td>193 s (9,3x)</td></tr>
+  <tr><td>Salidas reutilizadas y etapa de preproceso</td><td>El hilo detector solo hace inferencia; el preproceso es una etapa propia.</td><td>167 s (10,8x)</td></tr>
+  <tr><td>Pool f32</td><td>Se reutilizan los bloques de más de 32 MB, que glibc devolvía al sistema en cada lote.</td><td>164 s; el detector baja de 89 a 48,6 ms por lote</td></tr>
+  <tr><td>Conversión RGB por franjas</td><td>La conversión YUV a RGB se reparte en 8 franjas paralelas.</td><td>Muestra a 15,6x; resultado idéntico</td></tr>
+  <tr><td>Varios videos en paralelo</td><td>Un proceso por video.</td><td>2 videos: 181 s para 60 min (19,9x, GPU 64 %); 3 videos: 19,2x</td></tr>
+</table>
+<p>Con 3 videos la velocidad no mejora: la CPU está saturada. Decodificar HEVC cuesta unos 10 ms de CPU por frame y redimensionar unos 5 ms, mientras la GPU queda al 63 %.</p>
+
+<h2>3. NVDEC, entrada u8 y TensorRT (NVIDIA L4)</h2>
+<figure>
+  <div class="grid2">
+    <div><b style="font-size:.85rem">Frames por segundo (mayor es mejor)</b>
+      <div class="chart" style="--max:1200">
+        <div class="row cn"><span class="lbl">CPU (libavcodec)</span><span class="track"><span class="fill" style="--v:208"></span></span><span class="val">208</span></div>
+        <div class="row c2"><span class="lbl">NVDEC</span><span class="track"><span class="fill" style="--v:1050"></span></span><span class="val">1 050</span></div>
+      </div></div>
+    <div><b style="font-size:.85rem">Segundos de CPU (menor es mejor)</b>
+      <div class="chart" style="--max:60">
+        <div class="row cn"><span class="lbl">CPU (libavcodec)</span><span class="track"><span class="fill" style="--v:58"></span></span><span class="val">58 s</span></div>
+        <div class="row c2"><span class="lbl">NVDEC</span><span class="track"><span class="fill" style="--v:1.3"></span></span><span class="val">1,3 s</span></div>
+      </div></div>
+  </div>
+  <figcaption>Figura 2. Decodificación del clip de 3 minutos con FFmpeg en la L4: NVDEC es 5 veces más rápido y casi no usa CPU.</figcaption>
+</figure>
+<figure>
+  <div class="chart c2" style="--max:20">
+    <div class="row"><span class="lbl">Decodificación CPU, f32</span><span class="track"><span class="fill" style="--v:11.0"></span></span><span class="val">11,0x</span></div>
+    <div class="row"><span class="lbl">NVDEC, f32</span><span class="track"><span class="fill" style="--v:11.3"></span></span><span class="val">11,3x</span></div>
+    <div class="row"><span class="lbl">NVDEC, entrada u8</span><span class="track"><span class="fill" style="--v:11.5"></span></span><span class="val">11,5x</span></div>
+    <div class="row"><span class="lbl">2 en paralelo, f32</span><span class="track"><span class="fill" style="--v:13.8"></span></span><span class="val">13,8x</span></div>
+    <div class="row"><span class="lbl">4 en paralelo, f32</span><span class="track"><span class="fill" style="--v:15.5"></span></span><span class="val">15,5x</span></div>
+    <div class="row"><span class="lbl">TensorRT FP16, 1 video</span><span class="track"><span class="fill" style="--v:14.4"></span></span><span class="val">14,4x</span></div>
+    <div class="row"><span class="lbl">TensorRT FP16, 4 en paralelo</span><span class="track"><span class="fill" style="--v:19.8"></span></span><span class="val">19,8x</span></div>
+  </div>
+  <figcaption>Figura 3. Configuraciones medidas en la L4 con el clip de 3 minutos. Las filas en paralelo son el tiempo total de los procesos simultáneos.</figcaption>
+</figure>
+<p><b>NVDEC</b> libera la CPU (58 s frente a 1,3 s), pero con un solo video apenas sube la velocidad (11,0x a 11,3x), porque el cuello de botella pasa al redimensionado en CPU. <b>La entrada u8</b> mueve a la GPU la conversión de cada píxel a f32 (con una tabla dentro del ONNX). El resultado es idéntico y la memoria baja de ~3,1 a 2,66 GB. <b>TensorRT FP16</b> reduce la inferencia de 58 a 19 ms por lote, y con 4 videos alcanza 19,8x con la GPU al 51 % y el decodificador al 5 %.</p>
+<figure>
+  <div class="chart" style="--max:70">
+    <div class="row c1"><span class="lbl">RTX 3090, CUDA f32</span><span class="track"><span class="fill" style="--v:34.8"></span></span><span class="val">34,8 ms</span></div>
+    <div class="row c2"><span class="lbl">L4, CUDA f32</span><span class="track"><span class="fill" style="--v:58.3"></span></span><span class="val">58,3 ms</span></div>
+    <div class="row c3"><span class="lbl">L4, TensorRT FP16</span><span class="track"><span class="fill" style="--v:19.3"></span></span><span class="val">19,3 ms</span></div>
+  </div>
+  <figcaption>Figura 4. Tiempo de inferencia por lote de 16 (<code>ort_run</code> p50, menor es mejor). La L4 en f32 es 1,7 veces más lenta que la 3090; con TensorRT FP16 la supera.</figcaption>
+</figure>
+<p><b>Precisión de FP16.</b> No es byte a byte idéntico a f32: 392 tracks frente a 391 y 37 790 puntos frente a 37 273 (+1,4 %). Hay 311 tracks de 15 puntos o más en los dos casos, y uno cambia de clase. Falta validarlo con los conteos por intersección.</p>
+
+<h2>4. Comparación de las máquinas</h2>
+<table>
+  <tr><th>Métrica</th><th>RTX 3090</th><th>L4</th></tr>
+  <tr><td>Mejor velocidad medida</td><td>19,9x (2 videos, f32 exacto)</td><td>19,8x (4 videos, TensorRT FP16)</td></tr>
+  <tr><td>Inferencia CUDA f32 por lote de 16</td><td>34,8 ms</td><td>58,3 ms</td></tr>
+  <tr><td>Inferencia TensorRT FP16 por lote de 16</td><td>Sin medir</td><td>19,3 ms</td></tr>
+  <tr><td>Uso de GPU con la mejor configuración</td><td>63-64 %</td><td>51 %</td></tr>
+  <tr><td>NVDEC</td><td>No en el host disponible</td><td>Sí</td></tr>
+  <tr><td>Límite actual</td><td>CPU (decodificación HEVC y redimensionado)</td><td>CPU (redimensionado ~7 ms por frame)</td></tr>
+  <tr><td>Resultado frente a la referencia</td><td>Idéntico</td><td>Idéntico en f32; FP16 +1,4 % de puntos</td></tr>
+  <tr><td>Precio por hora</td><td>$0,295 (interrumpible)</td><td>$0,35 (bajo demanda)</td></tr>
+</table>
+
+<h2>5. Tamaño de batch (RTX 3090)</h2>
+<p>Barrido del 29 de diciembre de 2026 con el clip de 3 minutos, CPU para decodificar (<code>input.nvdec=false</code>) y pipeline por etapas. Para cada tamaño se procesó el clip con 1 video y con 2 en paralelo. El tiempo es el del proceso completo, incluida la carga del modelo (~2 s), por eso queda por debajo de las cifras del video de 30 minutos. El plan era medir 10 tamaños; se detuvo en 8 (de 1 a 32) porque desde batch 4 no había mejora. Datos: <code>bench/vast/20261229-143211_barrido_batch/</code>.</p>
+<figure>
+  <div class="legend"><span><i style="background:var(--s1)"></i>1 video</span><span><i style="background:var(--s2)"></i>2 videos en paralelo (velocidad conjunta)</span></div>
+  <div class="chart pair" style="--max:20">
+    <div class="row"><span class="lbl">batch 1</span><span class="track"><span class="fill c1" style="--v:8.11"></span><span class="fill c2" style="--v:13.58"></span></span><span class="val">8,1x<br>13,6x</span></div>
+    <div class="row"><span class="lbl">batch 2</span><span class="track"><span class="fill c1" style="--v:9.56"></span><span class="fill c2" style="--v:15.60"></span></span><span class="val">9,6x<br>15,6x</span></div>
+    <div class="row"><span class="lbl">batch 4</span><span class="track"><span class="fill c1" style="--v:9.69"></span><span class="fill c2" style="--v:17.29"></span></span><span class="val">9,7x<br>17,3x</span></div>
+    <div class="row"><span class="lbl">batch 8</span><span class="track"><span class="fill c1" style="--v:9.67"></span><span class="fill c2" style="--v:17.15"></span></span><span class="val">9,7x<br>17,2x</span></div>
+    <div class="row"><span class="lbl">batch 12</span><span class="track"><span class="fill c1" style="--v:9.60"></span><span class="fill c2" style="--v:16.81"></span></span><span class="val">9,6x<br>16,8x</span></div>
+    <div class="row"><span class="lbl">batch 16 (actual)</span><span class="track"><span class="fill c1" style="--v:9.27"></span><span class="fill c2" style="--v:16.21"></span></span><span class="val">9,3x<br>16,2x</span></div>
+    <div class="row"><span class="lbl">batch 24</span><span class="track"><span class="fill c1" style="--v:9.08"></span><span class="fill c2" style="--v:16.71"></span></span><span class="val">9,1x<br>16,7x</span></div>
+    <div class="row"><span class="lbl">batch 32</span><span class="track"><span class="fill c1" style="--v:9.34"></span><span class="fill c2" style="--v:16.14"></span></span><span class="val">9,3x<br>16,1x</span></div>
+  </div>
+  <figcaption>Figura 5. Velocidad según el tamaño de batch en la RTX 3090, clip de 3 minutos.</figcaption>
+</figure>
+<table>
+  <tr><th class="n">Batch</th><th class="n">1 video: s</th><th class="n">GPU</th><th class="n">2 videos: s</th><th class="n">GPU</th><th class="n">RAM por proceso</th></tr>
+  <tr><td class="n">1</td><td class="n">22,2</td><td class="n">41 %</td><td class="n">26,5</td><td class="n">72 %</td><td class="n">1,8 GB</td></tr>
+  <tr><td class="n">2</td><td class="n">18,8</td><td class="n">36 %</td><td class="n">23,1</td><td class="n">65 %</td><td class="n">2,0 GB</td></tr>
+  <tr><td class="n">4</td><td class="n">18,6</td><td class="n">33 %</td><td class="n">20,8</td><td class="n">59 %</td><td class="n">2,1 GB</td></tr>
+  <tr><td class="n">8</td><td class="n">18,6</td><td class="n">31 %</td><td class="n">21,0</td><td class="n">60 %</td><td class="n">2,4 GB</td></tr>
+  <tr><td class="n">12</td><td class="n">18,8</td><td class="n">29 %</td><td class="n">21,4</td><td class="n">57 %</td><td class="n">2,7 GB</td></tr>
+  <tr><td class="n">16</td><td class="n">19,4</td><td class="n">28 %</td><td class="n">22,2</td><td class="n">47 %</td><td class="n">2,9 GB</td></tr>
+  <tr><td class="n">24</td><td class="n">19,8 (19,1 en la 1.ª corrida)</td><td class="n">24 %</td><td class="n">21,5</td><td class="n">55 %</td><td class="n">3,5 GB</td></tr>
+  <tr><td class="n">32</td><td class="n">19,3</td><td class="n">28 %</td><td class="n">22,3</td><td class="n">48 %</td><td class="n">3,8 GB</td></tr>
+</table>
+<p><b>Lectura.</b> Con batch 1 y 2 la GPU recibe lotes demasiado chicos y se pierde velocidad. Desde batch 4 la curva queda plana: con 1 video todos los tamaños caen entre 9,1x y 9,7x, y la repetición de batch 24 varió un 4 %. La GPU nunca pasa del 60 % con batch 4 o más, porque la espera está en la CPU (decodificación y redimensionado), no en la inferencia. Batch 4-8 queda un 6 % arriba de batch 16 con 2 videos y usa ~0,8 GB menos de RAM por proceso, pero esa diferencia está cerca del ruido y se midió una sola vez.</p>
+<p><b>Decisión:</b> mantener batch 16 por ahora y no seguir barriendo el batch. Volver a medirlo cuando el preprocesamiento esté en la GPU, porque entonces el límite podría pasar a la inferencia. Si la RAM importa (por ejemplo, para más videos en paralelo), batch 8 es igual de rápido y más liviano.</p>
+<p class="note">No verificado en este barrido: que el <code>.aftrk</code> sea idéntico entre tamaños de batch (no se descargaron).</p>
+
+<h2>6. Escenario: 72 horas de video en archivos de 30 minutos</h2>
+<p>Son 144 videos y 259 200 s de video. Horas = 259 200 / velocidad / 3 600, y costo = horas × precio por hora. Para la L4 con TensorRT se suma la carga del motor (~9 s por tanda de 4 videos). Con eso, cada tanda tarda 364 s para 2 horas de video.</p>
+<figure>
+  <div class="grid2">
+    <div><b style="font-size:.85rem">Horas de máquina</b>
+      <div class="chart" style="--max:5">
+        <div class="row c1"><span class="lbl">3090 f32 ×2</span><span class="track"><span class="fill" style="--v:3.62"></span></span><span class="val">3,62 h</span></div>
+        <div class="row c2"><span class="lbl">L4 TRT FP16 ×4</span><span class="track"><span class="fill" style="--v:3.64"></span></span><span class="val">3,64 h</span></div>
+        <div class="row c3"><span class="lbl">L4 f32 ×4</span><span class="track"><span class="fill" style="--v:4.65"></span></span><span class="val">4,65 h</span></div>
+      </div></div>
+    <div><b style="font-size:.85rem">Costo de GPU (USD)</b>
+      <div class="chart" style="--max:2">
+        <div class="row c1"><span class="lbl">3090 f32 ×2</span><span class="track"><span class="fill" style="--v:1.07"></span></span><span class="val">$1,07</span></div>
+        <div class="row c2"><span class="lbl">L4 TRT FP16 ×4</span><span class="track"><span class="fill" style="--v:1.27"></span></span><span class="val">$1,27</span></div>
+        <div class="row c3"><span class="lbl">L4 f32 ×4</span><span class="track"><span class="fill" style="--v:1.63"></span></span><span class="val">$1,63</span></div>
+      </div></div>
+  </div>
+  <figcaption>Figura 6. Tiempo y costo de GPU estimados para 72 horas de video.</figcaption>
+</figure>
+<table>
+  <tr><th>Configuración</th><th class="n">Velocidad</th><th class="n">Horas</th><th class="n">Costo</th><th class="n">USD por hora de video</th></tr>
+  <tr><td>RTX 3090, 2 en paralelo, f32</td><td class="n">19,9x</td><td class="n">3,62</td><td class="n">$1,07</td><td class="n">$0,0148</td></tr>
+  <tr><td>L4, 4 en paralelo, TensorRT FP16</td><td class="n">19,8x</td><td class="n">3,64</td><td class="n">$1,27</td><td class="n">$0,0177</td></tr>
+  <tr><td>L4, 4 en paralelo, f32</td><td class="n">15,5x</td><td class="n">4,65</td><td class="n">$1,63</td><td class="n">$0,0226</td></tr>
+</table>
+<p>Para empatar con la 3090, la L4 tendría que costar $0,294/h o menos. En los dos casos el costo de la GPU es de poco más de un dólar: lo que más pesa en la práctica es <b>subir el video</b> (144 × ~400 MB ≈ 58 GB) y el disco de la instancia.</p>
+
+<h2>7. Limitaciones del análisis</h2>
+<ul>
+  <li>Las cifras de la 3090 salen del video de 30 minutos y las de la L4 del clip de 3 minutos. Dos corridas del clip difieren un 3-4 %.</li>
+  <li>La 3090 corre en f32 exacto y la L4 en FP16, que todavía no está validado con los conteos.</li>
+  <li>El host de la 3090 es interrumpible: durante el barrido de batch se detuvo una vez y hubo que retomarlo. No tenía NVDEC; otro host 3090 podría tenerlo.</li>
+  <li>Los precios de Vast.ai cambian, y hay pocas ofertas de datacenter con una sola GPU.</li>
+  <li>No se midió TensorRT ni la entrada u8 en la 3090.</li>
+</ul>
+
+<h2>8. Conclusión</h2>
+<p><b>Máquina principal: RTX 3090.</b> Procesa las 72 horas en unas 3,6 horas por $1,07, el mismo tiempo que la L4 y $0,20 menos, con resultados idénticos a la referencia. Hay que elegir un host de datacenter con una sola GPU y destruir la instancia al terminar, porque los videos contienen placas y rostros. Como es interrumpible, los trabajos largos deben poder retomarse.</p>
+<p><b>Alternativa: L4.</b> Conviene si la 3090 no está disponible o si se necesita una tarifa bajo demanda. Es la mejor candidata para la siguiente fase: con NVDEC y el preprocesamiento en GPU, la CPU deja de ser el límite y la L4 todavía tiene libre la mitad de la GPU.</p>
+
+<p class="box"><b>Actualización (barridos de las secciones 9 a 12):</b> la 3090 de puja se detuvo tres veces a mitad de las pruebas, así que ahora se usa bajo demanda, a $0,402/h. A ese precio y con la configuración recomendada (TensorRT FP16, 21,4x), procesar las 72 h cuesta $1,35 en 3,4 h. La L4 bajo demanda ($0,35/h, TensorRT FP16 con 4 videos, 19,8x) cuesta $1,27 en 3,6 h. La diferencia es de $0,08 y entra en la variación de precios de Vast.ai. <b>Las dos máquinas son equivalentes en costo;</b> la 3090 es un 7 % más rápida y la L4 tiene NVDEC, que importará cuando el preprocesamiento pase a la GPU. Con la configuración optimizada, la L4 no se midió.</p>
+
+<h2>9. Cribado de variables (RTX 3090 bajo demanda)</h2>
+<p>Barrido del 29 de diciembre de 2026 en una 3090 bajo demanda (EPYC 7452, 16 vCPU, $0,402/h), con el clip de 3 minutos. Se cambió una variable a la vez alrededor de la base (2 videos, batch 8, 640 px, bicúbico, todos los frames, f32), con 3 repeticiones por punto. Datos: <code>bench/vast/barridos/cribado/</code>; matriz: <code>bench/barridos/cribado.txt</code>.</p>
+<ul>
+  <li><b>Tiempo:</b> segundos de máquina por hora de video, mediana de las 3 repeticiones (las barras van de la mínima a la máxima). Se mide sin la carga del modelo, porque en videos de 30 minutos esa carga se diluye.</li>
+  <li><b>Degradación:</b> cuántos vehículos cambian frente a la referencia del clip (f32, 640 px, todos los frames: 311 vehículos de al menos 1 s). Se cuenta por clase: |autos − autos de referencia| + |motos − motos de referencia| + … dividido entre 311. Un vehículo que cambia de clase cuenta dos veces.</li>
+  <li><b>Criterio:</b> una variable se queda si mueve el tiempo más de un 8 %, el doble del ruido entre corridas. Si no, se fija en el valor que menos degrada.</li>
+</ul>
+<table><tr><th>Variable</th><th class="n">Efecto en el tiempo</th><th class="n">Degradación máxima</th><th>Decisión</th></tr><tbody id="cr_tabla"></tbody></table>
+<div id="cr_graficas"></div>
+<p><b>Lectura.</b> La base usa 14,8 de los 16 núcleos: el límite es la CPU, sobre todo la decodificación HEVC, que no se puede saltar porque cada frame es referencia del siguiente. Por eso el batch, los hilos de ONNX Runtime y la capacidad de los canales no cambian nada, y el filtro apenas un 4 %. Saltar frames libera CPU (con k=2 se usan 11,6 núcleos), pero con 2 videos el tiempo queda topado por la decodificación de cada proceso; esa CPU libre solo se aprovecha con más videos en paralelo, de ahí que la fase 3 mida las dos variables juntas. Desde k=4 el tracker pierde a los vehículos entre un frame y el siguiente y los parte en varios tracks (con k=8 cuenta 755 vehículos en lugar de 311). Con k=3 el total casi no cambia, pero más vehículos cambian de clase, porque la clase se decide con menos frames. TensorRT FP16 ahorra un 11 % y degrada un 0,6 %; se probará sobre el óptimo, porque necesita construir un motor de unos 5 minutos para cada tamaño de entrada.</p>
+
+<h2>10. Superficies de tiempo y degradación, y mínimo global</h2>
+<p>Factorial completo de las variables que pasaron el cribado: videos en paralelo {2, 3, 4} × tamaño {448, 512, 576, 640, 704} × salto {1, 2, 3}, con 3 repeticiones (135 corridas). La degradación no depende del número de videos en paralelo, porque cada proceso da el mismo resultado. Datos: <code>bench/vast/barridos/superficie/</code>.</p>
+<p>El mínimo es global porque se recorre <b>todo</b> el dominio medido. Además, se ajusta la función de tiempo T(n, s, k), un polinomio de segundo grado con interacciones, para ver si el tiempo tiene la forma que esperamos; su error se mide dejando cada punto fuera del ajuste.</p>
+<p id="f3_aviso"></p>
+<p>Tolerancia de degradación:
+  <span class="tol"><button data-tol="1">1 %</button><button data-tol="3">3 %</button><button data-tol="5" class="activo">5 %</button><button data-tol="10">10 %</button></span></p>
+<p class="box" id="f3_optimo"></p>
+<div class="grid2 sup"><div id="f3_sk"></div><div id="f3_deg"></div><div id="f3_nk"></div><div id="f3_ns"></div></div>
+<p class="note">Cada superficie fija la tercera variable en el óptimo de la tolerancia elegida. Se pueden rotar con el mouse; el rombo negro marca el mínimo de la superficie.</p>
+<div class="par"><div id="f3_lt_n"></div><div id="f3_ld_n"></div></div>
+<div class="par"><div id="f3_lt_s"></div><div id="f3_ld_s"></div></div>
+<div class="par"><div id="f3_lt_k"></div><div id="f3_ld_k"></div></div>
+<div id="f3_pareto" style="height:440px"></div>
+<p id="f3_modelo" class="note"></p>
+<p><b>Lectura.</b> La función de tiempo explica el 96 % de la variación (R² = 0,963). Su error, medido dejando cada punto fuera, es del 3 % de media, igual que el ruido entre corridas. La interacción más fuerte es entre videos en paralelo y salto de frames, el término n·k. Sin saltar frames, pasar de 2 a 4 videos no gana nada (197 → 203 s), porque la CPU ya está saturada. Saltando frames, la CPU que se libera solo se aprovecha con más videos: con k=3 se pasa de 170 s con 2 videos a 125-134 s con 4. El tamaño de entrada tiene poco peso en el tiempo, porque la GPU no es el límite, pero mucho en la degradación: 448 y 512 px pierden vehículos pequeños, y 704 px detecta vehículos que la referencia no ve. El mínimo global sin restricción (4 videos, 512 px, k=3: 124,5 s, 28,9x) degrada un 19 % y queda descartado.</p>
+
+<h2>11. Validación en otro tramo del video</h2>
+<p>Para no ajustar las conclusiones al clip usado en las fases 2 y 3, se midieron los candidatos en otro tramo de 3 minutos (minutos 15 a 18 del mismo video, 2 729 frames), con su propia referencia, y se agregó TensorRT FP16 sobre dos de ellos. Datos: <code>bench/vast/barridos/validacion/</code>.</p>
+<table><thead><tr><th>Configuración</th><th class="n">s/h medidos</th><th class="n">Velocidad</th><th class="n">s/h predichos</th><th class="n">Error</th><th class="n">Degradación</th><th class="n">Degradación en el clip 1</th></tr></thead><tbody id="val_tabla"></tbody></table>
+<p><b>Lectura.</b> La función de tiempo <b>generaliza</b>: en los 5 candidatos f32 se equivoca entre −3,4 % y +1,8 %. La degradación <b>sin saltar frames</b> se repite (576 px: 3,5 % → 4,8 %). <b>Saltando frames</b> no se repite: la combinación de 4 videos, 704 px y k=3 pasa de 7,1 % a 15,1 %. Con unos 300 vehículos por clip, unos pocos cambios de clase mueven varios puntos, y el salto de frames hace esos cambios más probables. <b>TensorRT FP16 es la palanca más segura:</b> sobre la base ahorra un 14 % (196 → 168 s) con solo un 0,4 % de degradación.</p>
+
+<h2>12. Configuración recomendada</h2>
+<table>
+  <tr><th>Perfil</th><th>Configuración</th><th class="n">s de máquina por hora de video</th><th class="n">Velocidad</th><th class="n">Degradación medida</th><th class="n">72 h de video: horas y costo</th></tr>
+  <tr><td><b>Exacto (recomendado)</b></td><td>2 videos, 640 px, todos los frames, TensorRT FP16</td><td class="n">168</td><td class="n">21,4x</td><td class="n">0,4 %</td><td class="n">3,4 h · $1,35</td></tr>
+  <tr><td>Intermedio</td><td>3 videos, 576 px, todos los frames, f32</td><td class="n">182-185</td><td class="n">19,6x</td><td class="n">3,5-4,8 %</td><td class="n">3,7 h · $1,48</td></tr>
+  <tr><td>Agresivo</td><td>3 videos, 640 px, 1 de cada 2 frames, TensorRT FP16</td><td class="n">130</td><td class="n">27,7x</td><td class="n">7,0 %</td><td class="n">2,6 h · $1,05</td></tr>
+  <tr><td>Base actual</td><td>2 videos, 640 px, todos los frames, f32</td><td class="n">196</td><td class="n">18,4x</td><td class="n">0 %</td><td class="n">3,9 h · $1,58</td></tr>
+</table>
+<p class="note">Costos con la 3090 bajo demanda a $0,402/h (horas = 72 × s por hora / 3 600). El perfil intermedio queda dominado por el exacto: es más lento y degrada más. Se mantiene en la tabla porque no depende de TensorRT.</p>
+<p class="box"><b>Recomendación:</b> usar el perfil exacto. Es un 14 % más rápido que la base, casi no cambia los resultados y no depende de cuántos vehículos haya en el tramo. Saltar frames solo conviene si se acepta perder alrededor del 7 % de exactitud en las clases, y antes habría que probar si ajustar el tracker para k=2 (búfer y mínimos expresados en tiempo en lugar de frames) recupera esa degradación.</p>
+<ul>
+  <li><b>Lo que limita hoy:</b> la CPU, que decodifica HEVC y redimensiona. El siguiente salto viene de NVDEC y del preprocesamiento en GPU, que sacan ese trabajo de la CPU, no de seguir ajustando estos parámetros.</li>
+  <li><b>Sobre la métrica de degradación:</b> se compara contra la salida del propio modelo en f32, no contra un conteo manual. Mide cuánto cambian los resultados, no cuánto se acierta.</li>
+</ul>
+
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<script src="datos/cribado.js"></script>
+<script src="datos/superficie.js"></script>
+<script src="datos/superficie_modelo.js"></script>
+<script src="datos/validacion_resumen.js"></script>
+<script src="graficas.js"></script>
+<script>
+  cribado("cr_graficas", "cr_tabla", "cribado");
+  const botones = document.querySelectorAll(".tol button");
+  botones.forEach(b => b.onclick = () => { botones.forEach(x => x.classList.toggle("activo", x === b)); fase3(b.dataset.tol); });
+  fase3("5");
+  (window.DATOS?.validacion_resumen ?? []).forEach(r => {
+    const tr = document.createElement("tr"), f = v => v == null ? "—" : v;
+    tr.innerHTML = `<td>${r.n} videos, ${r.s} px, k=${r.k}${r.tensorrt ? ", TensorRT FP16" : ", f32"}</td><td class="n">${r.s_por_hora}</td>
+      <td class="n">${r.velocidad}x</td><td class="n">${f(r.prediccion_s_por_hora)}</td><td class="n">${r.error_prediccion_pct == null ? "—" : r.error_prediccion_pct + " %"}</td>
+      <td class="n">${r.degradacion_pct} %</td><td class="n">${f(r.degradacion_clip1_pct)}${r.degradacion_clip1_pct == null ? "" : " %"}</td>`;
+    document.getElementById("val_tabla").appendChild(tr);
+  });
+  const M = window.DATOS?.superficie_modelo?.modelo;
+  if (M) document.getElementById("f3_modelo").textContent =
+    `Función de tiempo ajustada: R² = ${M.r2}; error dejando un punto fuera: ${M.error_loo_medio_pct} % de media y ${M.error_loo_max_pct} % como máximo.`;
+</script>
+</body>
+</html>

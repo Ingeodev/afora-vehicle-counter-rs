@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use crate::core::afora_error::AforaError;
 use crate::features::detector::domain::preprocess_fallback::PreprocessFallbackPolicy;
-use crate::features::detector::domain::preprocess_spec::PreprocessSpec;
+use crate::features::detector::domain::preprocess_spec::{PreprocessSpec, ResizeFilter};
 use crate::features::detector::ports::tensor_base::{TensorDType, TensorLayout, TensorSpec};
 use crate::features::detector::ports::tensor_input::TensorInput;
 use crate::shared::domain::frame::Frame;
@@ -22,6 +22,8 @@ pub struct PreprocessorConfig {
     pub(crate) target_spec: Arc<TensorSpec>,
     /// Redimensionado y normalización de la familia del modelo.
     pub(crate) family: PreprocessSpec,
+    /// Reemplaza el filtro de redimensionado de la familia (`detection.resize_filter`).
+    pub(crate) filter: Option<ResizeFilter>,
 }
 
 impl PreprocessorConfig {
@@ -34,6 +36,7 @@ impl PreprocessorConfig {
                 TensorLayout::Nchw,
             )),
             family: PreprocessSpec::YOLO,
+            filter: None,
         }
     }
 }

@@ -1,0 +1,105 @@
+window.DATOS = window.DATOS || {};
+window.DATOS["validacion"] = {
+ "referencia_vehiculos": 272,
+ "segundos_video": 181.9,
+ "filas": {
+  "n2_s640_k1": {
+   "videos": 2,
+   "s_por_hora": 195.9,
+   "s_por_hora_min": 194.0,
+   "s_por_hora_max": 197.9,
+   "velocidad": 18.37,
+   "cpu_s_por_hora": 2716.0,
+   "gpu_pct": 60.0,
+   "rss_gb": 2.43,
+   "repeticiones": 3,
+   "vehiculos": 272,
+   "degradacion_pct": 0.0,
+   "diferencia_pct": 0.0
+  },
+  "n3_s576_k1": {
+   "videos": 3,
+   "s_por_hora": 182.1,
+   "s_por_hora_min": 170.9,
+   "s_por_hora_max": 188.7,
+   "velocidad": 19.77,
+   "cpu_s_por_hora": 2677.0,
+   "gpu_pct": 50.0,
+   "rss_gb": 2.3,
+   "repeticiones": 3,
+   "vehiculos": 259,
+   "degradacion_pct": 4.78,
+   "diferencia_pct": -4.78
+  },
+  "n3_s640_k2": {
+   "videos": 3,
+   "s_por_hora": 151.7,
+   "s_por_hora_min": 149.8,
+   "s_por_hora_max": 155.7,
+   "velocidad": 23.73,
+   "cpu_s_por_hora": 2164.0,
+   "gpu_pct": 38.0,
+   "rss_gb": 2.29,
+   "repeticiones": 3,
+   "vehiculos": 251,
+   "degradacion_pct": 7.72,
+   "diferencia_pct": -7.72
+  },
+  "n4_s704_k3": {
+   "videos": 4,
+   "s_por_hora": 134.6,
+   "s_por_hora_min": 134.1,
+   "s_por_hora_max": 137.1,
+   "velocidad": 26.75,
+   "cpu_s_por_hora": 1990.0,
+   "gpu_pct": 35.0,
+   "rss_gb": 2.3,
+   "repeticiones": 3,
+   "vehiculos": 279,
+   "degradacion_pct": 15.07,
+   "diferencia_pct": 2.57
+  },
+  "n4_s512_k3": {
+   "videos": 4,
+   "s_por_hora": 124.7,
+   "s_por_hora_min": 124.2,
+   "s_por_hora_max": 125.7,
+   "velocidad": 28.87,
+   "cpu_s_por_hora": 1841.0,
+   "gpu_pct": 21.0,
+   "rss_gb": 2.07,
+   "repeticiones": 3,
+   "vehiculos": 235,
+   "degradacion_pct": 19.49,
+   "diferencia_pct": -13.6
+  },
+  "n2_s640_k1_trt": {
+   "videos": 2,
+   "s_por_hora": 168.2,
+   "s_por_hora_min": 168.2,
+   "s_por_hora_max": 169.2,
+   "velocidad": 21.4,
+   "cpu_s_por_hora": 2603.0,
+   "gpu_pct": 23.0,
+   "rss_gb": 4.98,
+   "repeticiones": 3,
+   "vehiculos": 273,
+   "degradacion_pct": 0.37,
+   "diferencia_pct": 0.37
+  },
+  "n3_s640_k2_trt": {
+   "videos": 3,
+   "s_por_hora": 130.0,
+   "s_por_hora_min": 127.3,
+   "s_por_hora_max": 130.6,
+   "velocidad": 27.7,
+   "cpu_s_por_hora": 2159.0,
+   "gpu_pct": 22.0,
+   "rss_gb": 4.98,
+   "repeticiones": 3,
+   "vehiculos": 253,
+   "degradacion_pct": 6.99,
+   "diferencia_pct": -6.99
+  }
+ }
+};

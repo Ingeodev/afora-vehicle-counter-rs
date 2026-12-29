@@ -123,6 +123,10 @@ pub fn validate_job_config(cfg: &JobConfig) -> Result<(), AforaError> {
         errors.push("profiling.renames: cada renombre se escribe como \"viejo=nuevo\"".into());
     }
 
+    if cfg.input.frame_step == 0 {
+        errors.push("input.frame_step: debe ser al menos 1".into());
+    }
+
     // pipeline
     if cfg.pipeline.channel_capacity == 0 {
         errors.push("pipeline.channel_capacity: debe ser al menos 1".into());

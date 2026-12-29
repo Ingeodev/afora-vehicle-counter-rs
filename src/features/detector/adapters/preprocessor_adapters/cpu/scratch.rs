@@ -40,6 +40,8 @@ impl ScratchContext {
         let resizer = Resizer::new();
         let alg = match filter {
             ResizeFilter::Bilinear => ResizeAlg::Convolution(fast_image_resize::FilterType::Bilinear),
+            ResizeFilter::Linear => ResizeAlg::Interpolation(fast_image_resize::FilterType::Bilinear),
+            ResizeFilter::Nearest => ResizeAlg::Nearest,
             // Como cv2.resize INTER_CUBIC (PaddleDetection): núcleo fijo, sin suavizar al reducir.
             // `Filter::new` solo falla con soporte no positivo; 2.0 es válido.
             ResizeFilter::Cubic => ResizeAlg::Interpolation(
