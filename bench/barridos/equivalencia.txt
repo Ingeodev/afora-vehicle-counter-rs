@@ -1,0 +1,5 @@
+# F5 de PLAN-nucleo.md: filas del cribado repetidas con el workspace, para comparar con las de antes
+# de la migración (bench/vast/barridos/cribado). base: CUDA f32; trt: TensorRT FP16.
+base|bench/configs/ppyoloe_s_cuda.yaml|2|
+warm_trt|bench/configs/ppyoloe_s_trt_fp16.yaml|1|
+trt|bench/configs/ppyoloe_s_trt_fp16.yaml|2|
