@@ -1,6 +1,6 @@
 # Corrida de prueba: picodet_l_cpu
 # Ejecutar desde la raíz de afora_vc, compilando con las features indicadas:
-#   cargo run --release --no-default-features --features "onnx,picodet,aftrk,profiling" -- run --config bench/configs/picodet_l_cpu.yaml
+#   cargo run --release -p afora-cli --no-default-features --features "onnx,picodet,aftrk,profiling" -- run --config bench/configs/picodet_l_cpu.yaml
 version: 1
 
 input:

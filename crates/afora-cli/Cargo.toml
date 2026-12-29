@@ -1,0 +1,34 @@
+[package]
+name = "afora-cli"
+version.workspace = true
+edition.workspace = true
+description = "Binario del aforador: elige el backend y la familia de modelo en la compilación."
+
+[features]
+default = ["onnx", "yolo11", "aftrk"]
+profiling = ["afora-core/profiling"]
+aftrk = ["afora-core/aftrk"]
+
+# Backends: uno por compilación (ver src/feature_validation.rs).
+onnx = ["dep:afora-onnx"]
+cuda = ["onnx", "afora-onnx/cuda"]
+rk3588 = ["dep:afora-rknn"]
+
+# Familias de modelo: una por compilación.
+ppyoloe = []
+picodet = []
+yolo11 = []
+rtdetr = []
+rfdetr = []
+
+[dependencies]
+afora-core.workspace = true
+afora-onnx = { workspace = true, optional = true }
+afora-rknn = { workspace = true, optional = true }
+clap.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+
+[dev-dependencies]
+aftrk.workspace = true
+image = "=0.25.10"

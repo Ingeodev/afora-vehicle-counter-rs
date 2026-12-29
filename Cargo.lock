@@ -25,12 +25,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
-name = "afora_vc"
+name = "afora-cli"
+version = "0.1.0"
+dependencies = [
+ "afora-core",
+ "afora-onnx",
+ "afora-rknn",
+ "aftrk",
+ "clap",
+ "image",
+ "serde_json",
+ "serde_yaml",
+]
+
+[[package]]
+name = "afora-core"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "aftrk",
- "clap",
  "fast_image_resize",
  "ffmpeg-next",
  "flume",
@@ -39,16 +52,30 @@ dependencies = [
  "imageproc",
  "indicatif",
  "jamtrack-rs",
- "ort",
  "rayon",
- "rga",
- "rknpu2",
  "serde",
  "serde_json",
  "serde_path_to_error",
  "serde_yaml",
  "sha2 0.11.3",
  "trackforge",
+]
+
+[[package]]
+name = "afora-onnx"
+version = "0.1.0"
+dependencies = [
+ "afora-core",
+ "ort",
+]
+
+[[package]]
+name = "afora-rknn"
+version = "0.1.0"
+dependencies = [
+ "afora-core",
+ "rga",
+ "rknpu2",
 ]
 
 [[package]]
@@ -2742,17 +2769,17 @@ dependencies = [
 ]
 
 [[patch.unused]]
-name = "afora-plugin-sdk"
-version = "0.30.0"
+name = "afora-kernel-macros"
+version = "0.5.0"
 
 [[patch.unused]]
 name = "afora-contracts"
-version = "0.28.0"
+version = "0.29.0"
 
 [[patch.unused]]
 name = "afora-plugin-macros"
 version = "0.13.0"
 
 [[patch.unused]]
-name = "afora-kernel-macros"
-version = "0.5.0"
+name = "afora-plugin-sdk"
+version = "0.31.0"

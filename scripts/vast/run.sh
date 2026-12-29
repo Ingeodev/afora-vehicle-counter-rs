@@ -78,7 +78,7 @@ remote 'bash -s' <<REMOTE || RUN_OK=0
 set -euo pipefail
 source ~/.cargo/env
 cd $VAST_REMOTE/afora_vc
-cargo build --release --no-default-features --features cuda,aftrk,profiling,$FAMILY > $R/build.log 2>&1 \\
+cargo build --release -p afora-cli --no-default-features --features cuda,aftrk,profiling,$FAMILY > $R/build.log 2>&1 \\
   || { tail -40 $R/build.log; echo "la compilación falló"; exit 1; }
 tail -1 $R/build.log
 BIN=target/release/afora-cli

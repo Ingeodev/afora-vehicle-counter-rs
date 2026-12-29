@@ -36,7 +36,7 @@ case "$CMD" in
     remote mkdir -p "$VAST_REMOTE/videos" "$RDIR"
     rsync -az --partial --copy-links -e "$RSH" "$VIDEO" "$DEST/videos/"
     rsync -az -e "$RSH" "$MATRIX" "$DEST/results/barridos/$NAME/matriz.txt"
-    remote "source ~/.cargo/env && cd $VAST_REMOTE/afora_vc && cargo build --release --no-default-features \
+    remote "source ~/.cargo/env && cd $VAST_REMOTE/afora_vc && cargo build --release -p afora-cli --no-default-features \
       --features cuda,aftrk,profiling,ppyoloe 2>&1 | tail -1"
     remote "nohup setsid bash $VAST_REMOTE/afora_vc/scripts/vast/sweep_remote.sh $RDIR/matriz.txt \
       $VAST_REMOTE/videos/$(basename "$VIDEO") $RDIR $REPS > $RDIR/sweep.out 2>&1 < /dev/null & echo lanzado"

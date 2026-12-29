@@ -1,6 +1,6 @@
 # Corrida de prueba: ppyoloe_s_cpu
 # Ejecutar desde la raíz de afora_vc, compilando con las features indicadas:
-#   cargo run --release --no-default-features --features "onnx,ppyoloe,aftrk,profiling" -- run --config bench/configs/ppyoloe_s_cpu.yaml
+#   cargo run --release -p afora-cli --no-default-features --features "onnx,ppyoloe,aftrk,profiling" -- run --config bench/configs/ppyoloe_s_cpu.yaml
 version: 1
 
 input:

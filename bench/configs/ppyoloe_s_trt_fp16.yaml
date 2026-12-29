@@ -2,7 +2,7 @@
 # El modelo se genera con: scripts/models/u8_input.py ppyoloe_plus_crn_s_80e_coco.onnx ppyoloe_plus_crn_s_80e_coco_u8.onnx
 # La primera corrida compila el motor de TensorRT (minutos) y lo guarda en trt_cache/ junto al modelo.
 # Ejecutar desde la raíz de afora_vc, compilando con las features indicadas:
-#   cargo run --release --no-default-features --features "cuda,ppyoloe,aftrk,profiling" -- run --config bench/configs/ppyoloe_s_cuda.yaml
+#   cargo run --release -p afora-cli --no-default-features --features "cuda,ppyoloe,aftrk,profiling" -- run --config bench/configs/ppyoloe_s_cuda.yaml
 version: 1
 
 input:

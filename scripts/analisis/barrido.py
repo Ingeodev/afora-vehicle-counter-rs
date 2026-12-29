@@ -23,8 +23,8 @@ MIN_US = 1_000_000
 
 def vehicles(aftrk):
     out = subprocess.run(
-        ["cargo", "run", "-q", "--release", "--example", "aftrk_tracks", "--no-default-features",
-         "--features", "onnx,ppyoloe,aftrk", "--", str(aftrk)],
+        ["cargo", "run", "-q", "--release", "-p", "afora-core", "--features", "aftrk",
+         "--example", "aftrk_tracks", "--", str(aftrk)],
         cwd=ROOT, capture_output=True, text=True, check=True).stdout
     rows = csv.DictReader(out.splitlines())
     return Counter(r["clase"] for r in rows if int(r["t_fin_us"]) - int(r["t_inicio_us"]) >= MIN_US)

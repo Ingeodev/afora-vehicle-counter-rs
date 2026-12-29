@@ -8,6 +8,25 @@ que más tensiona el diseño.
 **Regla de oro de la migración:** no cambia el comportamiento. Al terminar cada fase, los
 `.aftrk` de referencia son byte a byte iguales a los de antes, y todas las pruebas pasan.
 
+## 0. Avance (rama `refactor_crates`)
+
+Hecho el 29-12-2026: F0, F1 y F2, con las referencias doradas idénticas byte a byte (`scripts/golden.sh comparar`).
+
+| Crate | Contenido real |
+|---|---|
+| `afora-core` | Todo lo común, incluidas las familias de modelo (Rust puro, todas compiladas), el preprocesador CPU, FFmpeg y el suscriptor aftrk (feature `aftrk`). Sin `ort`, `rga`, `rknpu2` ni `cfg` de backend. |
+| `afora-onnx` | `OnnxRuntime` y `OnnxBackend`. CPU por defecto; la feature `cuda` agrega CUDA, TensorRT y NVDEC. |
+| `afora-rknn` | `RknnRuntime`, `RknnPreprocessor` y `RknnBackend`. Fuera de `default-members`: necesita librga para compilar. |
+| `afora-cli` | Binario y raíz de composición (`afora_cli::platform()`), `feature_validation.rs` y las pruebas de integración. |
+
+Cambios respecto a lo previsto, por ser más simples con el mismo resultado:
+- **Objetos de trait en vez de genéricos.** `Detector` guarda `Box<dyn InferenceRuntime>`, `Arc<dyn Preprocessor>`, `Arc<dyn Postprocessor>` y `Arc<dyn ModelFamily>`. El despacho dinámico se paga una vez por lote, no por píxel. `JobRunner` y los pipelines no cambiaron de forma.
+- **FFmpeg queda en el núcleo.** Está en todos los entornos (CPU, CUDA, RK3588 con MPP, Mac con VideoToolbox); separarlo pedía dos puertos con una sola implementación. Se separará cuando el preprocesamiento en GPU necesite su propia ingesta (sección 6).
+- **NVDEC sin `cfg`.** Solo usa la API de FFmpeg; se activa si `input.nvdec` y el backend lo declara (`BackendInfo.nvdec`).
+- **Un crate ONNX para CPU y CUDA.** Comparten `OnnxRuntime`; CUDA es una feature. El código propio de CUDA (kernels, NV12 a tensor) irá en `afora-cuda`.
+- **aftrk sigue como feature del núcleo.** No depende del entorno.
+- **Pendiente:** mover `detection.runtime.tensorrt` a una sección por backend (A5), CI (F4) y la equivalencia CUDA en Vast (F5).
+
 ## 1. Estado actual: dónde se filtra el backend al código común
 
 | # | Acoplamiento | Dónde | Por qué molesta |

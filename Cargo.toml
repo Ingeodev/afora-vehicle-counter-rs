@@ -1,55 +1,27 @@
-[package]
-name = "afora_vc"
+# Workspace de afora_vc: un núcleo sin dependencias de backend y un crate por backend.
+# Ver PLAN-nucleo.md. Compilar el binario con:
+#   cargo build --release -p afora-cli --no-default-features --features "cuda,ppyoloe,aftrk,profiling"
+[workspace]
+resolver = "3"
+members = ["crates/afora-core", "crates/afora-onnx", "crates/afora-rknn", "crates/afora-cli"]
+# afora-rknn solo compila en la placa (librga y librknnrt); se verifica con cargo check -p afora-rknn.
+default-members = ["crates/afora-core", "crates/afora-onnx", "crates/afora-cli"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 
-[features]
-default = ["onnx", "yolo11", "aftrk"]
-
-# Profiling por eventos (fase 7): sin ella el macro stacktrace! es solo el bloque.
-profiling = []
-
-# Suscriptor AftrkWriter (SQLite). El núcleo compila sin él.
-aftrk = ["dep:aftrk"]
-
-# Backends: uno por compilación (ver src/feature_validation.rs).
-onnx = ["dep:ort"]
-cuda = ["onnx", "ort/cuda", "ort/tensorrt"]
-rk3588 = [
-    "dep:rga",
-    "dep:rknpu2"
-]
-
-ppyoloe = []
-picodet = []
-yolo11 = []
-rtdetr = []
-rfdetr = []
-
-[dependencies]
+[workspace.dependencies]
+afora-core = { path = "crates/afora-core" }
+afora-onnx = { path = "crates/afora-onnx" }
+afora-rknn = { path = "crates/afora-rknn" }
 # shortcut: ruta local hasta que exista el repo Ingeodev/aftrk en GitHub; entonces pasar a git.
-aftrk = { path = "../aftrk", optional = true }
-ort = { version = "=2.0.0-rc.10", optional = true }
-image = "=0.25.10"
-imageproc = "0.27.0"
-trackforge = "0.3.0"
-jamtrack-rs = { git = "https://github.com/kadu-v/jamtrack-rs.git", rev = "65aa298d6b943f58ed2a9cbe03eb0f454f70640a" }
-ab_glyph = "0.2.32"
+aftrk = { path = "../aftrk" }
+ort = { version = "=2.0.0-rc.10" }
+rga = { git = "https://github.com/Ingeodev/rga-rs" }
+rknpu2 = { version = "0.0.9", features = ["rk3576"] }
 ffmpeg-next = "8.1.0"
-flume = "0.12.0"
-indicatif = "0.18.6"
-fast_image_resize = "6"
-rayon = "1"
-rga = { git = "https://github.com/Ingeodev/rga-rs", optional = true }
-rknpu2 = { version = "0.0.9", features = ["rk3576"], optional = true }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 serde_yaml = "0.9.34"
-serde_path_to_error = "0.1.20"
 clap = { version = "4.6.10", features = ["derive"] }
-sha2 = "0.11.3"
-humantime = "2.4.0"
-
-[[example]]
-name = "aftrk_tracks"
-required-features = ["aftrk"]

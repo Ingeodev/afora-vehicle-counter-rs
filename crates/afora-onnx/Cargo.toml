@@ -1,0 +1,12 @@
+[package]
+name = "afora-onnx"
+version.workspace = true
+edition.workspace = true
+description = "Backend ONNX Runtime de afora: CPU y, con la feature cuda, CUDA y TensorRT."
+
+[features]
+cuda = ["ort/cuda", "ort/tensorrt"]
+
+[dependencies]
+afora-core.workspace = true
+ort.workspace = true

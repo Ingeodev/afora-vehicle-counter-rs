@@ -1,0 +1,10 @@
+[package]
+name = "afora-rknn"
+version.workspace = true
+edition.workspace = true
+description = "Backend RK3588 de afora: NPU con RKNPU2 y preprocesamiento con RGA."
+
+[dependencies]
+afora-core.workspace = true
+rga.workspace = true
+rknpu2.workspace = true

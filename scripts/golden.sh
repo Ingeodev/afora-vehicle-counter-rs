@@ -9,17 +9,10 @@ cd "$(dirname "$0")/.."
 modo="${1:-comparar}"
 [[ "$modo" == generar || "$modo" == comparar ]] || { echo "uso: $0 generar|comparar" >&2; exit 2; }
 
-# Workspace (crates/afora-cli) o crate único (antes de la migración).
-if [[ -d crates/afora-cli ]]; then
-  cli_pkg=(-p afora-cli); ej_pkg=(-p afora-core --features aftrk)
-else
-  cli_pkg=(); ej_pkg=(--no-default-features --features onnx,ppyoloe,aftrk)
-fi
-
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p tests/golden
-cargo build -q --release "${ej_pkg[@]}" --example aftrk_tracks
+cargo build -q --release -p afora-core --features aftrk --example aftrk_tracks
 tracks="target/release/examples/aftrk_tracks"
 
 # caso|familia|config|modo de pipeline
@@ -32,7 +25,7 @@ casos=(
 fallo=0
 for c in "${casos[@]}"; do
   IFS='|' read -r caso familia config pipeline <<<"$c"
-  cargo build -q --release "${cli_pkg[@]}" --no-default-features --features "onnx,$familia,aftrk"
+  cargo build -q --release -p afora-cli --no-default-features --features "onnx,$familia,aftrk"
   target/release/afora-cli run --config "$config" --output "$tmp/$caso" \
     --set output.video.enabled=false --set profiling.enabled=false \
     --set pipeline.mode="$pipeline" >"$tmp/$caso.log" 2>&1 \

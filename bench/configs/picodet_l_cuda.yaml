@@ -1,6 +1,6 @@
 # Corrida de prueba: picodet_l_cuda
 # Ejecutar desde la raíz de afora_vc, compilando con las features indicadas:
-#   cargo run --release --no-default-features --features "cuda,picodet,aftrk,profiling" -- run --config bench/configs/picodet_l_cuda.yaml
+#   cargo run --release -p afora-cli --no-default-features --features "cuda,picodet,aftrk,profiling" -- run --config bench/configs/picodet_l_cuda.yaml
 version: 1
 
 input:
