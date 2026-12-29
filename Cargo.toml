@@ -3,9 +3,9 @@
 #   cargo build --release -p afora-cli --no-default-features --features "cuda,ppyoloe,aftrk,profiling"
 [workspace]
 resolver = "3"
-members = ["crates/afora-core", "crates/afora-onnx", "crates/afora-rknn", "crates/afora-cli"]
+members = ["crates/afora-core", "crates/afora-onnx", "crates/afora-cuda", "crates/afora-rknn", "crates/afora-cli"]
 # afora-rknn solo compila en la placa (librga y librknnrt); se verifica con cargo check -p afora-rknn.
-default-members = ["crates/afora-core", "crates/afora-onnx", "crates/afora-cli"]
+default-members = ["crates/afora-core", "crates/afora-onnx", "crates/afora-cuda", "crates/afora-cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,6 +14,7 @@ edition = "2024"
 [workspace.dependencies]
 afora-core = { path = "crates/afora-core" }
 afora-onnx = { path = "crates/afora-onnx" }
+afora-cuda = { path = "crates/afora-cuda" }
 afora-rknn = { path = "crates/afora-rknn" }
 # shortcut: ruta local hasta que exista el repo Ingeodev/aftrk en GitHub; entonces pasar a git.
 aftrk = { path = "../aftrk" }

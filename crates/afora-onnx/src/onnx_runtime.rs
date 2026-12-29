@@ -6,7 +6,7 @@ use ort::memory::{AllocationDevice, Allocator, AllocatorType, MemoryInfo, Memory
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::{Session, SessionOutputs};
 use ort::tensor::{PrimitiveTensorElementType, TensorElementType};
-use ort::value::{Tensor, TensorRef, ValueType};
+use ort::value::{Tensor, TensorRef, TensorRefMut, ValueType};
 use afora_core::core::afora_error::AforaError;
 use afora_core::features::detector::ports::inference_runtime::{InferenceRuntime, InferenceRuntimeConfig, RuntimeOptions};
 use afora_core::features::detector::ports::tensor_base::{TensorDType, TensorData, TensorLayout, TensorSpec};
@@ -96,9 +96,19 @@ impl PinnedIo {
         Ok(())
     }
 
-    /// Copia la entrada a su búfer fijado y la enlaza.
+    /// Copia la entrada a su búfer fijado y la enlaza; si ya está en la GPU, la enlaza sin copiar.
     fn bind(&mut self, name: &str, input: &TensorInput) -> ort::Result<()> {
         let shape = &input.spec.shape;
+        if let TensorData::Device(buffer) = &input.data {
+            let info = MemoryInfo::new(AllocationDevice::CUDA, buffer.device_id(), AllocatorType::Device, MemoryType::Default)?;
+            // SAFETY: el búfer es f32 de la forma del spec (lo arma el preprocesador CUDA) y
+            // vive en `input` hasta después de `run_binding`; el binding guarda su propia
+            // referencia al valor, que se reemplaza al enlazar el lote siguiente.
+            let tensor = unsafe {
+                TensorRefMut::<f32>::from_raw(info, buffer.device_ptr() as *mut _, ort::tensor::Shape::new(shape.iter().copied()))
+            }?;
+            return self.binding.bind_input(name, &tensor);
+        }
         match input.spec.dtype {
             TensorDType::U8 => bind_pinned(&self.allocator, &mut self.binding, &mut self.inputs_u8, name, shape, &input.data.as_bytes()),
             _ => bind_pinned(&self.allocator, &mut self.binding, &mut self.inputs_f32, name, shape, &input.data.as_f32()),

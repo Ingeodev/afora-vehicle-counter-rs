@@ -24,6 +24,7 @@ impl Default for OnnxBackend {
                 tensorrt: cuda,
                 nvdec: cuda,
                 resize_filter: true,
+                gpu_preprocess: false,
             },
         }
     }

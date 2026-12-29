@@ -52,6 +52,7 @@ fn load_image_as_frame(
         width: rgb.width(),
         height: rgb.height(),
         data: rgb.into_raw(),
+        device: None,
     })
 }
 impl FrameSource for ImageSource {}

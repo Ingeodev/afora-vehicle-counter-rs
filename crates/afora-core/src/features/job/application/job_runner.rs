@@ -29,6 +29,8 @@ pub const JOB_REPORT_FILE: &str = "job_report.json";
 pub struct JobRunner {
     cfg: JobConfig,
     platform: Platform,
+    /// Con `detection.gpu_preprocess`, quien deja los frames de NVDEC en la GPU.
+    device_frames: Option<std::sync::Arc<dyn crate::features::media_source::domain::device_frames::DeviceFrameMapper>>,
     /// Nombre del archivo de configuración, para el profiling.
     config_name: String,
     /// Datos de la ejecución que van a cada `.aftrk`; el hash del modelo se calcula una vez.
@@ -42,9 +44,14 @@ impl JobRunner {
         validate_job_config(&cfg, &platform)?;
         #[cfg(feature = "aftrk")]
         let run_info = run_info(&cfg, &platform)?;
+        let device_frames = match cfg.detection.gpu_preprocess {
+            true => Some(platform.backend.device_frames()?),
+            false => None,
+        };
         Ok(Self {
             cfg,
             platform,
+            device_frames,
             config_name: String::new(),
             #[cfg(feature = "aftrk")]
             run_info,
@@ -113,6 +120,7 @@ impl JobRunner {
             self.platform.family.clone(),
             PreprocessorConfig {
                 filter: det.resize_filter,
+                on_device: det.gpu_preprocess,
                 ..PreprocessorConfig::new(PreprocessFallbackPolicy::Error("Error en preprocesamiento".to_string()))
             },
             InferenceRuntimeConfig {
@@ -207,6 +215,7 @@ impl JobRunner {
                 // NVDEC solo si el backend lo declara (hoy CUDA); en los demás, FFmpeg en CPU.
                 nvdec: cfg.input.nvdec && self.platform.backend.info().nvdec,
                 frame_step: cfg.input.frame_step,
+                device_frames: self.device_frames.clone(),
             })
             .set_detector(detector)
             .set_video_info(info)

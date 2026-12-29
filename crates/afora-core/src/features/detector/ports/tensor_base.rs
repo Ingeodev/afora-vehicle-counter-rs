@@ -1,4 +1,6 @@
 use std::borrow::Cow;
+use std::fmt::Debug;
+use std::sync::Arc;
 
 use crate::features::detector::application::helpers::{bytes_to_f32, f32_slice_to_bytes};
 use crate::shared::utilities::f32_pool;
@@ -74,6 +76,16 @@ pub enum TensorData {
     F32(Vec<f32>),
     /// u8 o i8 crudos (RKNN).
     Bytes(Vec<u8>),
+    /// En la memoria de un dispositivo (preprocesado en la GPU); lo lee el runtime con
+    /// `device_ptr`, sin pasar por la CPU.
+    Device(Arc<dyn DeviceBuffer>),
+}
+
+/// Búfer de un tensor en la memoria de un dispositivo, vivo mientras exista el `Arc`.
+pub trait DeviceBuffer: Send + Sync + Debug {
+    /// Puntero de dispositivo (CUdeviceptr en CUDA).
+    fn device_ptr(&self) -> u64;
+    fn device_id(&self) -> i32;
 }
 
 impl TensorData {
@@ -82,6 +94,7 @@ impl TensorData {
         match self {
             Self::F32(v) => Cow::Borrowed(v),
             Self::Bytes(b) => Cow::Owned(bytes_to_f32(b)),
+            Self::Device(_) => panic!("tensor en dispositivo: el runtime lo lee con device_ptr"),
         }
     }
 
@@ -97,6 +110,7 @@ impl TensorData {
         match self {
             Self::Bytes(b) => Cow::Borrowed(b),
             Self::F32(v) => Cow::Owned(f32_slice_to_bytes(v)),
+            Self::Device(_) => panic!("tensor en dispositivo: el runtime lo lee con device_ptr"),
         }
     }
 }

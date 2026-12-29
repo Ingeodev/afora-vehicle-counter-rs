@@ -15,6 +15,15 @@ pub struct CPUPreprocessor {
 }
 
 impl CPUPreprocessor {
+    pub fn create(config: PreprocessorConfig) -> Self {
+        let target_side = Self::target_side_from_spec(&config.target_spec);
+        Self {
+            fallback: config.fallback,
+            tensor_spec: config.target_spec,
+            engine: PreprocessingEngine::new(target_side, config.family),
+        }
+    }
+
     fn target_side_from_spec(spec: &TensorSpec) -> u32 {
         match spec.layout {
             TensorLayout::Nchw => spec.shape[2] as u32,
@@ -26,15 +35,6 @@ impl CPUPreprocessor {
 impl Preprocessor for CPUPreprocessor {
     fn preprocess(&self, frame: Vec<Arc<Frame>>) -> Result<TensorInput, AforaError> {
         self.engine.process_batch(&frame, &self.tensor_spec)
-    }
-
-    fn create(config: PreprocessorConfig) -> Self {
-        let target_side = Self::target_side_from_spec(&config.target_spec);
-        Self {
-            fallback: config.fallback,
-            tensor_spec: config.target_spec,
-            engine: PreprocessingEngine::new(target_side, config.family),
-        }
     }
 
     fn batch_size(&self) -> i64 {

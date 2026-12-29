@@ -9,6 +9,8 @@ use ffmpeg::util::frame::video::Video as FfmpegVideoFrame;
 
 use crate::core::afora_error::AforaError;
 use crate::features::media_source::adapters::yuv_to_rgb::{BandConverter, Interleaved, Planes};
+use crate::features::media_source::domain::device_frames::{DeviceFrameMapper, Nv12Planes};
+use std::sync::Arc;
 use crate::features::media_source::domain::frame_source::FrameSource;
 use crate::shared::domain::frame::Frame;
 use crate::shared::utilities::video_probe::ts_to_us;
@@ -29,6 +31,8 @@ pub struct VideoSource {
     frames_yielded: i32, // Inicia en 0
     /// Se entrega 1 de cada `frame_step` frames decodificados.
     frame_step: u64,
+    /// Si está, los frames de NVDEC no se bajan a la CPU: se copian al backend.
+    device: Option<Arc<dyn DeviceFrameMapper>>,
     time: PtsClock,
 }
 
@@ -112,6 +116,7 @@ impl VideoSource {
             frames_yielded: 0,
             frame_limit: None,
             frame_step: 1,
+            device: None,
             time: PtsClock {
                 time_base,
                 start,
@@ -134,6 +139,12 @@ impl VideoSource {
         self
     }
 
+    /// Deja los frames de NVDEC en la GPU, a cargo de `mapper`.
+    pub fn with_device_frames(mut self, mapper: Arc<dyn DeviceFrameMapper>) -> Self {
+        self.device = Some(mapper);
+        self
+    }
+
     /// Drena todos los frames disponibles del decoder tras un send_packet/send_eof
     /// y los empuja ya convertidos a `Frame` en la cola interna.
     fn drain_decoder(&mut self) -> Result<(), AforaError> {
@@ -151,7 +162,13 @@ impl VideoSource {
             if index % self.frame_step != 0 {
                 continue;
             }
-            let data = self.to_rgb(&decoded)?;
+            let (data, device) = match &self.device {
+                Some(mapper) => {
+                    let planes = nv12_planes(&decoded)?;
+                    (Vec::new(), Some(stacktrace!("nvdec_map", "media", mapper.map(&planes))?))
+                }
+                None => (self.to_rgb(&decoded)?, None),
+            };
 
             self.frame_queue.push_back(Frame {
                 index,
@@ -160,6 +177,7 @@ impl VideoSource {
                 width: decoded.width(),
                 height: decoded.height(),
                 data,
+                device,
             });
         }
         Ok(())
@@ -193,6 +211,37 @@ impl VideoSource {
         }
         let converter = self.converter.as_mut().unwrap();
         stacktrace!("yuv_to_rgb", "media", converter.convert(source))
+    }
+}
+
+/// Planos de un frame de NVDEC en la GPU. Falla si el frame quedó en la CPU (NVDEC no
+/// inició) o no es NV12 de 8 bits (p. ej. HEVC de 10 bits, que llega como P010).
+fn nv12_planes(frame: &FfmpegVideoFrame) -> Result<Nv12Planes, AforaError> {
+    if frame.format() != Pixel::CUDA {
+        return Err(AforaError::MediaError(
+            "detection.gpu_preprocess: NVDEC no inició y el frame quedó en la CPU".into(),
+        ));
+    }
+    // SAFETY: un frame CUDA de FFmpeg trae hw_frames_ctx con su AVHWFramesContext, y en
+    // data[0] y data[1] los punteros de dispositivo de Y y UV; aquí solo se leen.
+    unsafe {
+        let raw = frame.as_ptr();
+        let frames_ctx = (*(*raw).hw_frames_ctx).data as *const ffmpeg::ffi::AVHWFramesContext;
+        if (*frames_ctx).sw_format != ffmpeg::ffi::AVPixelFormat::AV_PIX_FMT_NV12 {
+            return Err(AforaError::MediaError(format!(
+                "detection.gpu_preprocess: solo NV12 de 8 bits; NVDEC entrega {:?}",
+                (*frames_ctx).sw_format
+            )));
+        }
+        Ok(Nv12Planes {
+            y: (*raw).data[0] as u64,
+            uv: (*raw).data[1] as u64,
+            pitch_y: (*raw).linesize[0] as usize,
+            pitch_uv: (*raw).linesize[1] as usize,
+            width: frame.width(),
+            height: frame.height(),
+            full_range: frame.color_range() == ffmpeg::util::color::Range::JPEG,
+        })
     }
 }
 
@@ -267,6 +316,10 @@ mod nvdec {
     /// Asocia un dispositivo CUDA al decodificador. Sin GPU o sin soporte en FFmpeg no hace
     /// nada y se decodifica en CPU; si NVDEC no inicia, FFmpeg pide otro formato y
     /// `prefer_cuda` cae al de software. Los frames de NVDEC se ven en el span `nvdec_download`.
+    /// `hwcontext_cuda.h`: usa el contexto primario del dispositivo, el mismo de ONNX Runtime
+    /// y de afora-cuda, para que los punteros de los frames valgan en los tres.
+    const AV_CUDA_USE_PRIMARY_CONTEXT: i32 = 1;
+
     pub fn attach(ctx: &mut ffmpeg::codec::context::Context) {
         let mut device = std::ptr::null_mut();
         let r = unsafe {
@@ -275,7 +328,7 @@ mod nvdec {
                 ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA,
                 std::ptr::null(),
                 std::ptr::null_mut(),
-                0,
+                AV_CUDA_USE_PRIMARY_CONTEXT,
             )
         };
         if r < 0 {

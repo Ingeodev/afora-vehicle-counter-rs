@@ -15,9 +15,6 @@ pub trait Preprocessor: Send + Sync {
 
     fn batch_size(&self) -> i64;
     
-    fn create(config: PreprocessorConfig) -> Self
-    where
-        Self: Sized;
     
 }
 
@@ -28,6 +25,8 @@ pub struct PreprocessorConfig {
     pub family: PreprocessSpec,
     /// Reemplaza el filtro de redimensionado de la familia (`detection.resize_filter`).
     pub filter: Option<ResizeFilter>,
+    /// Los frames llegan en el dispositivo (`Frame::device`), no en `Frame::data`.
+    pub on_device: bool,
 }
 
 impl PreprocessorConfig {
@@ -41,6 +40,7 @@ impl PreprocessorConfig {
             )),
             family: PreprocessSpec::YOLO,
             filter: None,
+            on_device: false,
         }
     }
 }

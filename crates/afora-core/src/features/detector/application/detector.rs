@@ -132,12 +132,14 @@ impl Detector {
         if let Some(filter) = preprocessor_config.filter {
             spec.filter = filter;
         }
+        let on_device = preprocessor_config.on_device;
         let preprocessor = backend.preprocessor(PreprocessorConfig {
             target_spec: Arc::new(preprocess_tensor_spec),
             fallback: preprocessor_config.fallback,
             family: spec,
             filter: None,
-        });
+            on_device,
+        })?;
 
         let input_side = postprocessor_config.input_side;
         let postprocessor = family.postprocessor(postprocessor_config);
@@ -211,7 +213,7 @@ mod tests {
 
     fn frames(n: u64) -> Vec<Arc<Frame>> {
         (0..n)
-            .map(|index| Arc::new(Frame { index, pts: 0, pts_us: 0, width: 1, height: 1, data: vec![0; 3] }))
+            .map(|index| Arc::new(Frame { index, pts: 0, pts_us: 0, width: 1, height: 1, data: vec![0; 3], device: None }))
             .collect()
     }
 

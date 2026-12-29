@@ -26,6 +26,7 @@ impl Default for RknnBackend {
                 nvdec: false,
                 // RGA redimensiona con su propio filtro.
                 resize_filter: false,
+                gpu_preprocess: false,
             },
         }
     }
@@ -40,7 +41,7 @@ impl Backend for RknnBackend {
         Ok(Box::new(RknnRuntime::load(config)?))
     }
 
-    fn preprocessor(&self, config: PreprocessorConfig) -> Box<dyn Preprocessor> {
-        Box::new(RknnPreprocessor::create(config))
+    fn preprocessor(&self, config: PreprocessorConfig) -> Result<Box<dyn Preprocessor>, AforaError> {
+        Ok(Box::new(RknnPreprocessor::create(config)))
     }
 }

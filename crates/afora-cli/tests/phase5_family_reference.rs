@@ -70,7 +70,7 @@ fn detections_match_paddle_reference() {
 
     let img = image::open(IMAGE).unwrap().to_rgb8();
     let (width, height) = img.dimensions();
-    let frame = Arc::new(Frame { index: 45, pts: 0, pts_us: 0, width, height, data: img.into_raw() });
+    let frame = Arc::new(Frame { index: 45, pts: 0, pts_us: 0, width, height, data: img.into_raw(), device: None });
 
     let platform = afora_cli::platform();
     let mut detector = Detector::new(

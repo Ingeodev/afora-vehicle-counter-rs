@@ -127,7 +127,7 @@ mod tests {
         let broadcaster = Box::new(Counting { wants_images, images: images.clone() });
         let mut stage = TrackingStage::new(Box::new(NoTracks), broadcaster);
         for index in 0..3 {
-            let frame = Arc::new(Frame { index, pts: 0, pts_us: index as i64, width: 1, height: 1, data: vec![0; 3] });
+            let frame = Arc::new(Frame { index, pts: 0, pts_us: index as i64, width: 1, height: 1, data: vec![0; 3], device: None });
             stage.on_frame(frame, Vec::new()).unwrap();
         }
         assert_eq!(stage.finish(Ok(())).unwrap(), 3);

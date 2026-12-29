@@ -131,6 +131,9 @@ pub struct DetectionConfig {
     /// Reemplaza el filtro de redimensionado de la familia del modelo.
     #[serde(default)]
     pub resize_filter: Option<ResizeFilter>,
+    /// Decodifica con NVDEC y preprocesa en la GPU, sin bajar los frames a la CPU.
+    #[serde(default)]
+    pub gpu_preprocess: bool,
 }
 
 impl DetectionConfig {

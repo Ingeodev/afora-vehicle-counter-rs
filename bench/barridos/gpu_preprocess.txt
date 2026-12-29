@@ -1,0 +1,9 @@
+# afora-cuda: NVDEC + preprocesado en la GPU (detection.gpu_preprocess) frente al camino actual.
+# base: decodificación y preprocesado en CPU; nvdec: NVDEC y preprocesado en CPU; gpu*: todo en la GPU.
+base|bench/configs/ppyoloe_s_cuda.yaml|2|
+nvdec|bench/configs/ppyoloe_s_cuda.yaml|2|--set input.nvdec=true
+gpu|bench/configs/ppyoloe_s_cuda.yaml|2|--set input.nvdec=true --set detection.gpu_preprocess=true
+gpu_n3|bench/configs/ppyoloe_s_cuda.yaml|3|--set input.nvdec=true --set detection.gpu_preprocess=true
+gpu_n4|bench/configs/ppyoloe_s_cuda.yaml|4|--set input.nvdec=true --set detection.gpu_preprocess=true
+gpu_trt|bench/configs/ppyoloe_s_trt_fp16.yaml|2|--set input.nvdec=true --set detection.gpu_preprocess=true
+gpu_trt_n4|bench/configs/ppyoloe_s_trt_fp16.yaml|4|--set input.nvdec=true --set detection.gpu_preprocess=true

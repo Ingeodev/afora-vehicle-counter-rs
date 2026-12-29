@@ -11,7 +11,7 @@ aftrk = ["afora-core/aftrk"]
 
 # Backends: uno por compilación (ver src/feature_validation.rs).
 onnx = ["dep:afora-onnx"]
-cuda = ["onnx", "afora-onnx/cuda"]
+cuda = ["onnx", "dep:afora-cuda"]
 rk3588 = ["dep:afora-rknn"]
 
 # Familias de modelo: una por compilación.
@@ -24,6 +24,7 @@ rfdetr = []
 [dependencies]
 afora-core.workspace = true
 afora-onnx = { workspace = true, optional = true }
+afora-cuda = { workspace = true, optional = true }
 afora-rknn = { workspace = true, optional = true }
 clap.workspace = true
 serde_json.workspace = true

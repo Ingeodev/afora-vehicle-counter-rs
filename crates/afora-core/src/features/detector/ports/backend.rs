@@ -2,6 +2,8 @@ use crate::core::afora_error::AforaError;
 use crate::features::detector::adapters::preprocessor_adapters::cpu::CPUPreprocessor;
 use crate::features::detector::ports::inference_runtime::{InferenceRuntime, InferenceRuntimeConfig};
 use crate::features::detector::ports::preprocessor::{Preprocessor, PreprocessorConfig};
+use crate::features::media_source::domain::device_frames::DeviceFrameMapper;
+use std::sync::Arc;
 
 /// Lo que aporta cada crate de backend (afora-onnx, afora-rknn...): carga el runtime,
 /// crea el preprocesador y declara qué soporta, para que la validación rechace lo demás.
@@ -11,8 +13,14 @@ pub trait Backend: Send + Sync {
     fn load_runtime(&self, config: InferenceRuntimeConfig) -> Result<Box<dyn InferenceRuntime>, AforaError>;
 
     /// Por defecto el preprocesador CPU, que es la referencia de todos los backends.
-    fn preprocessor(&self, config: PreprocessorConfig) -> Box<dyn Preprocessor> {
-        Box::new(<CPUPreprocessor as Preprocessor>::create(config))
+    /// Con `config.on_device` debe leer los frames que dejó `device_frames`.
+    fn preprocessor(&self, config: PreprocessorConfig) -> Result<Box<dyn Preprocessor>, AforaError> {
+        Ok(Box::new(CPUPreprocessor::create(config)))
+    }
+
+    /// Con `detection.gpu_preprocess`: deja cada frame decodificado en el dispositivo.
+    fn device_frames(&self) -> Result<Arc<dyn DeviceFrameMapper>, AforaError> {
+        Err(AforaError::RuntimeNotCompiled("preprocesamiento en GPU"))
     }
 }
 
@@ -38,4 +46,6 @@ pub struct BackendInfo {
     pub nvdec: bool,
     /// `detection.resize_filter`: el preprocesador respeta el filtro pedido.
     pub resize_filter: bool,
+    /// `detection.gpu_preprocess`: decodifica y preprocesa sin bajar el frame a la CPU.
+    pub gpu_preprocess: bool,
 }

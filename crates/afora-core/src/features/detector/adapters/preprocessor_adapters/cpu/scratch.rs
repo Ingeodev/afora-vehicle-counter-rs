@@ -335,6 +335,7 @@ mod tests {
             pts: 0,
             pts_us: 0,
             data,
+            device: None,
             width,
             height,
         }

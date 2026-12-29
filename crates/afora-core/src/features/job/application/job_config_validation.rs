@@ -80,6 +80,9 @@ pub fn validate_job_config(cfg: &JobConfig, platform: &Platform) -> Result<(), A
     if det.resize_filter.is_some() && !info.resize_filter {
         errors.push(format!("detection.resize_filter: el backend {} no permite elegir el filtro", info.name));
     }
+    if det.gpu_preprocess {
+        errors.extend(gpu_preprocess_errors(cfg, info));
+    }
     if det.batch_size == 0 {
         errors.push("detection.batch_size: debe ser al menos 1".into());
     }
@@ -139,6 +142,20 @@ pub fn validate_job_config(cfg: &JobConfig, platform: &Platform) -> Result<(), A
     }
 
     if errors.is_empty() { Ok(()) } else { Err(AforaError::InvalidConfig(errors)) }
+}
+
+/// El preprocesado en la GPU necesita NVDEC y CUDA, y no deja imágenes en la CPU.
+fn gpu_preprocess_errors(cfg: &JobConfig, info: &BackendInfo) -> Vec<String> {
+    let mut errors = Vec::new();
+    let mut need = |ok: bool, msg: &str| if !ok { errors.push(format!("detection.gpu_preprocess: {msg}")) };
+    need(info.gpu_preprocess, &format!("el backend {} no preprocesa en la GPU", info.name));
+    need(cfg.input.nvdec, "requiere input.nvdec: true");
+    need(cfg.detection.runtime.device == Device::Cuda, "requiere detection.runtime.device: cuda");
+    // shortcut: afora-cuda preprocesa en el dispositivo 0; pasarle device_id con varias GPU.
+    need(cfg.detection.runtime.device_id == 0, "por ahora solo con detection.runtime.device_id: 0");
+    need(cfg.detection.resize_filter.is_none(), "el kernel promedia el área; quita detection.resize_filter");
+    need(!cfg.output.video.enabled, "el video etiquetado necesita los frames en la CPU");
+    errors
 }
 
 fn validate_runtime(cfg: &JobConfig, info: &BackendInfo, errors: &mut Vec<String>) {
@@ -281,6 +298,7 @@ mod tests {
             tensorrt: cuda,
             nvdec: cuda,
             resize_filter: true,
+            gpu_preprocess: cuda,
         };
         Platform {
             backend: std::sync::Arc::new(TestBackend(info)),
@@ -355,6 +373,18 @@ mod tests {
         cfg.detection.runtime.device = Device::Cuda;
         assert_eq!(errors_on(&cfg, &platform(false)).len(), 1);
         assert!(errors_on(&cfg, &platform(true)).is_empty());
+    }
+
+    #[test]
+    fn gpu_preprocess_needs_a_gpu_backend_and_no_host_outputs() {
+        let mut cfg = valid_config("gpu");
+        cfg.detection.gpu_preprocess = true;
+        cfg.detection.runtime.device = Device::Cuda;
+        assert!(errors_on(&cfg, &platform(true)).is_empty());
+        assert_eq!(errors_on(&cfg, &platform(false)).len(), 2, "sin GPU ni CUDA");
+        cfg.output.video.enabled = true;
+        cfg.input.nvdec = false;
+        assert_eq!(errors_on(&cfg, &platform(true)).len(), 2, "video etiquetado y sin NVDEC");
     }
 
     #[test]

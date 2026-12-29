@@ -16,6 +16,21 @@ pub struct RknnPreprocessor{
 }
 
 impl RknnPreprocessor {
+    pub fn create(config: PreprocessorConfig) -> Self {
+        let cpu_preprocessor = CPUPreprocessor::create(PreprocessorConfig {
+            fallback: PreprocessFallbackPolicy::Error("Error de CPU al preprocesar el frame".to_string()),
+            target_spec: config.target_spec.clone(),
+            family: config.family,
+            filter: None,
+            on_device: false,
+        });
+        Self {
+            fallback: config.fallback,
+            cpu_preprocessor,
+            tensor_spec: config.target_spec,
+        }
+    }
+
 
     fn preprocess_with_rknn(&self, frames: Vec<Arc<Frame>>) -> Result<TensorInput, AforaError> {
         let input_height = self.tensor_spec.shape[1] as u32;
@@ -132,18 +147,5 @@ impl Preprocessor for RknnPreprocessor {
         self.tensor_spec.shape[0]
     }
 
-    fn create(config: PreprocessorConfig) -> Self {
-        let cpu_preprocessor = CPUPreprocessor::create(PreprocessorConfig {
-            fallback: PreprocessFallbackPolicy::Error("Error de CPU al preprocesar el frame".to_string()),
-            target_spec: config.target_spec.clone(),
-            family: config.family,
-            filter: None,
-        });
-        Self {
-            fallback: config.fallback,
-            cpu_preprocessor,
-            tensor_spec: config.target_spec,
-        }
-    }
 
 }

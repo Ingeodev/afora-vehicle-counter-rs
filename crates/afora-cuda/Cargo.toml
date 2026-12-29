@@ -1,0 +1,12 @@
+[package]
+name = "afora-cuda"
+version.workspace = true
+edition.workspace = true
+description = "Backend CUDA de afora: ONNX Runtime con CUDA y TensorRT, y frames de NVDEC preprocesados en la GPU."
+
+[dependencies]
+afora-core.workspace = true
+afora-onnx = { workspace = true, features = ["cuda"] }
+# Carga libcuda y libnvrtc al ejecutar: compila sin CUDA instalado. La versión fija la API
+# que se usa (CUDA 12.6, la de las imágenes de Vast); los drivers más nuevos la soportan.
+cudarc = { version = "0.19.10", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12060"] }

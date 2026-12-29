@@ -9,8 +9,10 @@ use afora_core::features::job::domain::platform::Platform;
 
 /// Backend y familia de modelo compilados en este binario.
 pub fn platform() -> Platform {
-    #[cfg(feature = "onnx")]
+    #[cfg(all(feature = "onnx", not(feature = "cuda")))]
     let backend = Arc::new(afora_onnx::OnnxBackend::default());
+    #[cfg(feature = "cuda")]
+    let backend = Arc::new(afora_cuda::CudaBackend::default());
     #[cfg(feature = "rk3588")]
     let backend = Arc::new(afora_rknn::RknnBackend::default());
 
