@@ -39,6 +39,10 @@ pub struct InputConfig {
     pub extensions: Vec<String>,
     #[serde(default)]
     pub order: InputOrder,
+    /// Decodificar con NVDEC si el binario tiene la feature cuda y la GPU lo expone.
+    /// `false` fuerza la CPU (p. ej. para comparar o si NVDEC está ocupado).
+    #[serde(default = "default_true")]
+    pub nvdec: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -353,6 +357,7 @@ pub enum OnError {
 }
 
 fn default_version() -> u32 { 1 }
+fn default_true() -> bool { true }
 fn default_extensions() -> Vec<String> {
     ["mp4", "mkv", "avi", "mov", "dav"].iter().map(|e| e.to_string()).collect()
 }

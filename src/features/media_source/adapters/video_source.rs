@@ -44,6 +44,11 @@ struct PtsClock {
 
 impl VideoSource {
     pub fn new(path: PathBuf) -> Result<Self, AforaError> {
+        Self::open(path, true)
+    }
+
+    /// Con `nvdec`, intenta decodificar en la GPU (solo con la feature cuda).
+    pub fn open(path: PathBuf, nvdec: bool) -> Result<Self, AforaError> {
         //let path = path.into();
 
         ffmpeg::init().map_err(|e| AforaError::MediaError(e.to_string()))?;
@@ -77,7 +82,11 @@ impl VideoSource {
                 .map_err(|e| AforaError::MediaError(e.to_string()))?;
         // HEVC es de decodificación exacta: NVDEC entrega los mismos píxeles que la CPU.
         #[cfg(feature = "cuda")]
-        nvdec::attach(&mut context_decoder);
+        if nvdec {
+            nvdec::attach(&mut context_decoder);
+        }
+        #[cfg(not(feature = "cuda"))]
+        let _ = nvdec;
         // Sin esto libavcodec decodifica con 1 hilo: HEVC 1440p rinde 3x tiempo real en vez de 14x.
         // count 0 = un hilo por núcleo; Frame añade unos frames de latencia, aceptable aquí.
         // Se mantiene con NVDEC: si su inicio falla (p. ej. un contenedor sin la capacidad

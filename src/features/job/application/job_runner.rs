@@ -195,7 +195,7 @@ impl JobRunner {
                 PipelineMode::Sequential => ExecutionMode::Sequential,
                 PipelineMode::Staged => ExecutionMode::Staged,
             })
-            .set_media_source(MediaSourceChoice::Video { path: video.to_path_buf(), max_frames })
+            .set_media_source(MediaSourceChoice::Video { path: video.to_path_buf(), max_frames, nvdec: cfg.input.nvdec })
             .set_detector(detector)
             .set_video_info(info)
             .set_channel_capacity(cfg.pipeline.channel_capacity)
