@@ -236,3 +236,50 @@ function mapaMaquinas(div, tabla) {
     document.getElementById(tabla).appendChild(tr);
   }
 }
+
+// ---- Sección 16: prueba de punta a punta con R2 (línea de tiempo) ----
+const ETAPA_COLOR = {
+  "subida local → R2": "#257de0", "descarga R2 → instancia": "#00b894", "procesamiento": "#f47230", "aftrk → R2": "#8e44ad",
+  "espera de la instancia": "#d0d0d0", "espera del binario": "#d0d0d0",
+  "crear y arrancar": "#5c5c5c", "preparar entorno": "#7a7a7a", "subir código": "#999999", "compilar": "#5c5c5c",
+  "motor TensorRT": "#7a7a7a", "verificar y destruir": "#999999", "atasco del orquestador": "#e3a3a3",
+};
+
+// Línea de tiempo: un carril por video y uno para la instancia; cada tramo es una barra
+// que empieza en su segundo de inicio. Las etapas de la instancia llevan su nombre dentro.
+function lineaDeTiempo(div, tabla) {
+  const E = window.DATOS?.e2e;
+  if (!E) return;
+  const carriles = ["instancia", ...[...new Set(E.tramos.map(t => t.carril))].filter(c => c !== "instancia")];
+  const etapas = [...new Set(E.tramos.map(t => t.etapa))];
+  const traces = etapas.map(etapa => {
+    const T = E.tramos.filter(t => t.etapa === etapa);
+    const inst = T[0].carril === "instancia";
+    return {
+      type: "bar", orientation: "h", name: etapa, showlegend: !inst,
+      y: T.map(t => t.carril), base: T.map(t => t.inicio_s), x: T.map(t => t.fin_s - t.inicio_s),
+      marker: { color: ETAPA_COLOR[etapa] ?? "#8a8a8a", line: { color: "#fff", width: 1 } },
+      text: inst ? T.map(() => etapa) : undefined, textposition: "inside", insidetextanchor: "middle",
+      textfont: { color: "#fff", size: 10 },
+      hovertemplate: `${etapa}<br>%{base:.0f} s → %{customdata:.0f} s (%{x:.0f} s)<extra>%{y}</extra>`,
+      customdata: T.map(t => t.fin_s),
+    };
+  });
+  const layout = structuredClone(BASE_LAYOUT);
+  layout.title = { text: `Prueba de punta a punta "${E.carpeta}": ${E.resumen.videos} videos de 30 min`, font: { size: 13 }, x: 0 };
+  layout.barmode = "overlay"; layout.bargap = 0.3;
+  layout.showlegend = true; layout.legend = { orientation: "h", y: 1.0, yanchor: "bottom", x: 0 };
+  layout.margin.t = 70; layout.margin.l = 130;
+  layout.xaxis.title = { text: "segundos desde el inicio de la prueba" }; layout.xaxis.rangemode = "tozero";
+  layout.yaxis = { autorange: "reversed", categoryorder: "array", categoryarray: carriles };
+  document.getElementById(div).style.height = `${150 + 46 * carriles.length}px`;
+  Plotly.newPlot(div, traces, layout, CONFIG);
+  const f = v => v == null ? "—" : `${v} s`;
+  for (const [v, r] of Object.entries(E.resumen.por_video)) {
+    const tr = document.createElement("tr");
+    const n = v.split("_");
+    tr.innerHTML = `<td>${n[0]} (${n[2].slice(0, 5).replace(".", ":")})</td><td class="n">${f(r.subida_s)}</td><td class="n">${f(r.descarga_s)}</td>
+      <td class="n">${f(r.proceso_s)}</td><td class="n">${f(r.aftrk_s)}</td>`;
+    document.getElementById(tabla).appendChild(tr);
+  }
+}

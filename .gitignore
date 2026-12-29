@@ -9,3 +9,5 @@
 /.vast
 __pycache__/
 !tests/golden/*.csv
+# Logs crudos de la prueba de punta a punta (el resumen va a docs/informes/datos/e2e.js).
+/bench/e2e/

@@ -45,7 +45,7 @@
 
 <h1>Optimización del procesamiento en GPU de afora_vc</h1>
 <p class="meta">Informe de investigación: RTX 3090 frente a NVIDIA L4 y elección de la máquina principal para 72 horas de video.<br>
-Ramas <code>cuda</code> (secciones 1 a 12) y <code>refactor_crates</code> (13 a 15) · actualizado el 29 de diciembre de 2026 · versión PDF anterior en el commit 1ccb115.</p>
+Ramas <code>cuda</code> (secciones 1 a 12) y <code>refactor_crates</code> (13 a 16) · actualizado el 29 de diciembre de 2026 · versión PDF anterior en el commit 1ccb115.</p>
 
 <h2>Resumen</h2>
 <p>Partimos de 1,5x (1,5 segundos de video por cada segundo de proceso) y llegamos a <b>19,9x en la RTX 3090</b> y <b>19,8x en la L4</b>. Las dos máquinas tardarían lo mismo, unas <b>3,6 horas</b>, en procesar 72 horas de video en 144 archivos de 30 minutos. Con los precios medidos en Vast.ai, la 3090 cuesta <b>$1,07</b> y la L4 <b>$1,27</b>.</p>
@@ -318,6 +318,32 @@ Ramas <code>cuda</code> (secciones 1 a 12) y <code>refactor_crates</code> (13 a 
   <tr><th>Máquina</th><th>CPU</th><th>NVDEC</th><th>Perfil</th><th class="n">s/h</th><th class="n">Velocidad</th><th class="n">72 h</th><th class="n">$/h</th><th class="n">Costo 72 h</th><th class="n">Degradación</th><th class="n">Sección</th></tr>
 </table>
 
+<h2>16. Prueba de punta a punta: local → R2 → instancia → R2</h2>
+<p>Prueba con tres videos reales de 30 min de la cámara CL_5_X_34 del 4 de diciembre de 2026, de 16:00 a 17:30, la franja de más tráfico (HEVC 2560×1440 a 15 fps, ~400 MB cada uno). Orquestador: <code>scripts/e2e/aforo_r2.sh</code>; trabajador en la instancia: <code>scripts/e2e/worker.sh</code>. Máquina: la RTX 3090 de referencia (16 vCPU EPYC 7452, $0,402/h). Perfil: preprocesado en GPU con TensorRT FP16 (sección 14).</p>
+<ol>
+  <li>Se crea en R2 una carpeta con nombre al azar (<code>dorsal-1809</code>) con <code>videos/</code> y <code>aftrk/</code>.</li>
+  <li>Los videos se suben uno tras otro desde la máquina local (8 partes a la vez) y, desde el segundo 0, se levanta la instancia: preparar entorno, subir código, compilar y construir el motor de TensorRT con un clip sintético.</li>
+  <li>Cada video subido se encola en la instancia con una URL firmada de lectura y otra de escritura para su aftrk, válidas 2 h. Las claves de R2 no salen de la máquina local.</li>
+  <li>La instancia descarga los videos en orden y procesa cada uno apenas termina su descarga, varios a la vez. Al terminar cada uno borra el video y sube el aftrk a <code>aftrk/</code> con el mismo nombre del video.</li>
+  <li>Se verifican los aftrk en R2 y se destruye la instancia.</li>
+</ol>
+<figure>
+  <div id="g16"></div>
+  <figcaption id="g16_pie">Figura 16. Cada barra es un tramo medido; los carriles de video se solapan con la preparación de la instancia.</figcaption>
+</figure>
+<table id="t16">
+  <tr><th>Video</th><th class="n">Subida local → R2</th><th class="n">Descarga R2 → instancia</th><th class="n">Procesamiento</th><th class="n">aftrk → R2</th></tr>
+</table>
+<p class="note">Relojes alineados con la diferencia medida entre la instancia y la máquina local (1,5 s, con una incertidumbre de ±1,6 s). Datos crudos (ignorados por git): <code>bench/e2e/dorsal-1809/</code>; resumen: <code>docs/informes/datos/e2e.js</code>.</p>
+<ul>
+  <li><b>El flujo completo funciona:</b> los tres aftrk quedaron en <code>dorsal-1809/aftrk/</code> con el nombre de su video, cada video se borró de la instancia al terminar y la instancia se destruyó. Total: 21 min de máquina, unos $0,14.</li>
+  <li><b>Las transferencias casi no pesan:</b> subir cada video tardó 15 s (~27 MB/s) y quedó entero detrás de la preparación de la instancia. Descargarlo en la instancia tardó entre 12 y 15 s (~30 MB/s con una sola conexión, menos de lo que anuncia el host), y mientras bajaba el siguiente ya se procesaba el anterior. Subir cada aftrk (~25 MB) tardó entre 2 y 3 s.</li>
+  <li><b>Procesamiento:</b> los tres videos en paralelo tardaron unos 160 s cada uno. Hora y media de video quedó lista 202 s después de empezar la primera descarga: <b>26,7x de punta a punta</b>, en línea con los 112,7 s/h medidos para 3 videos con TensorRT (sección 14).</li>
+  <li><b>Lo que domina es preparar la instancia: 17,5 min de 21.</b> Entorno 2 min, código 0,7 min, compilación 1,6 min y motor de TensorRT 6,5 min. El tramo rosado (6,2 min) es un atasco del orquestador: la sesión SSH que lanzó el trabajador no se cerraba. Ya está corregido y no es un costo del proceso.</li>
+  <li><b>Siguiente paso:</b> una imagen Docker con el binario, TensorRT, FFmpeg y el modelo, y los motores de TensorRT guardados en R2 por tipo de GPU. Eso deja la preparación en el arranque de la instancia más la descarga de la imagen (1-3 min).</li>
+  <li><b>Proyección para 72 h</b> (144 archivos), con esa imagen: la subida total (~37 min, sección de R2) y las descargas (~13 s por archivo) quedan tapadas por el procesamiento, que con 4 videos a la vez lleva ~2,0-2,3 h. Con 2-3 min de arranque, el total sería de unas 2,1-2,4 h por $0,85-1,00.</li>
+</ul>
+
 <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
 <script src="datos/cribado.js"></script>
 <script src="datos/superficie.js"></script>
@@ -328,6 +354,7 @@ Ramas <code>cuda</code> (secciones 1 a 12) y <code>refactor_crates</code> (13 a 
 <script src="datos/gpu_trt.js"></script>
 <script src="datos/hilos.js"></script>
 <script src="datos/maquinas.js"></script>
+<script src="datos/e2e.js"></script>
 <script src="graficas.js"></script>
 <script>
   // Secciones 13 a 15, en su propio bloque: no dependen de las anteriores.
@@ -350,6 +377,7 @@ Ramas <code>cuda</code> (secciones 1 a 12) y <code>refactor_crates</code> (13 a 
     ["hilos", "gpu_trt_n4_t4", "4 videos, GPU, TensorRT FP16", "gpu"],
   ], "Preprocesado en GPU, hilos y TensorRT, RTX 3090 de referencia");
   mapaMaquinas("g15", "t15");
+  lineaDeTiempo("g16", "t16");
 </script>
 <script>
   cribado("cr_graficas", "cr_tabla", "cribado");
