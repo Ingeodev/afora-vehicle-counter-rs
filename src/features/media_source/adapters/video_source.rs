@@ -67,9 +67,15 @@ impl VideoSource {
         // AV_NOPTS_VALUE (i64::MIN) significa que el contenedor no declara inicio.
         let start = Some(stream.start_time()).filter(|&t| t != i64::MIN);
 
-        let context_decoder =
+        let mut context_decoder =
             ffmpeg::codec::context::Context::from_parameters(stream.parameters())
                 .map_err(|e| AforaError::MediaError(e.to_string()))?;
+        // Sin esto libavcodec decodifica con 1 hilo: HEVC 1440p rinde 3x tiempo real en vez de 14x.
+        // count 0 = un hilo por núcleo; Frame añade unos frames de latencia, aceptable aquí.
+        context_decoder.set_threading(ffmpeg::codec::threading::Config {
+            kind: ffmpeg::codec::threading::Type::Frame,
+            count: 0,
+        });
 
         let decoder = context_decoder
             .decoder()
