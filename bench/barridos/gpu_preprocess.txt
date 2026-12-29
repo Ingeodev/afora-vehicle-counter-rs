@@ -1,9 +1,12 @@
-# afora-cuda: NVDEC + preprocesado en la GPU (detection.gpu_preprocess) frente al camino actual.
-# base: decodificación y preprocesado en CPU; nvdec: NVDEC y preprocesado en CPU; gpu*: todo en la GPU.
+# afora-cuda: preprocesado en la GPU (detection.gpu_preprocess) frente al preprocesado en CPU.
+# Sin NVDEC (los hosts de Vast no lo exponen): decodificación por software y subida I420 a la GPU.
+# base*/trt*: preprocesado en CPU; gpu*: preprocesado en la GPU. Mismo modelo y video en cada par.
 base|bench/configs/ppyoloe_s_cuda.yaml|2|
-nvdec|bench/configs/ppyoloe_s_cuda.yaml|2|--set input.nvdec=true
-gpu|bench/configs/ppyoloe_s_cuda.yaml|2|--set input.nvdec=true --set detection.gpu_preprocess=true
-gpu_n3|bench/configs/ppyoloe_s_cuda.yaml|3|--set input.nvdec=true --set detection.gpu_preprocess=true
-gpu_n4|bench/configs/ppyoloe_s_cuda.yaml|4|--set input.nvdec=true --set detection.gpu_preprocess=true
-gpu_trt|bench/configs/ppyoloe_s_trt_fp16.yaml|2|--set input.nvdec=true --set detection.gpu_preprocess=true
-gpu_trt_n4|bench/configs/ppyoloe_s_trt_fp16.yaml|4|--set input.nvdec=true --set detection.gpu_preprocess=true
+gpu|bench/configs/ppyoloe_s_cuda.yaml|2|--set detection.gpu_preprocess=true
+base_n4|bench/configs/ppyoloe_s_cuda.yaml|4|
+gpu_n3|bench/configs/ppyoloe_s_cuda.yaml|3|--set detection.gpu_preprocess=true
+gpu_n4|bench/configs/ppyoloe_s_cuda.yaml|4|--set detection.gpu_preprocess=true
+trt|bench/configs/ppyoloe_s_trt_fp16.yaml|2|
+gpu_trt|bench/configs/ppyoloe_s_trt_fp16.yaml|2|--set detection.gpu_preprocess=true
+trt_n4|bench/configs/ppyoloe_s_trt_fp16.yaml|4|
+gpu_trt_n4|bench/configs/ppyoloe_s_trt_fp16.yaml|4|--set detection.gpu_preprocess=true

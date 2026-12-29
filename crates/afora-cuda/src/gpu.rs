@@ -167,24 +167,29 @@ fn check_plane(name: &str, (data, stride): (&[u8], usize), width: usize, rows: u
 
 /// Copia `rows` filas de `width` bytes al búfer de dispositivo `dst`, con pitch.
 fn copy_2d(stream: &CudaStream, src: Src<'_>, src_pitch: usize, dst: u64, dst_pitch: usize, width: usize, rows: usize) -> Result<(), AforaError> {
-    // SAFETY: CUDA_MEMCPY2D es un struct C plano; los campos no usados van en cero.
-    let mut c: sys::CUDA_MEMCPY2D = unsafe { std::mem::zeroed() };
-    match src {
-        Src::Device(ptr) => {
-            c.srcMemoryType = sys::CUmemorytype::CU_MEMORYTYPE_DEVICE;
-            c.srcDevice = ptr;
-        }
-        Src::Host(data) => {
-            c.srcMemoryType = sys::CUmemorytype::CU_MEMORYTYPE_HOST;
-            c.srcHost = data.as_ptr().cast();
-        }
-    }
-    c.srcPitch = src_pitch;
-    c.dstMemoryType = sys::CUmemorytype::CU_MEMORYTYPE_DEVICE;
-    c.dstDevice = dst;
-    c.dstPitch = dst_pitch;
-    c.WidthInBytes = width;
-    c.Height = rows;
+    let (src_type, src_host, src_device) = match src {
+        Src::Device(ptr) => (sys::CUmemorytype::CU_MEMORYTYPE_DEVICE, std::ptr::null(), ptr),
+        Src::Host(data) => (sys::CUmemorytype::CU_MEMORYTYPE_HOST, data.as_ptr().cast(), 0),
+    };
+    // Literal completo: mem::zeroed no vale, CUmemorytype no tiene variante 0.
+    let c = sys::CUDA_MEMCPY2D {
+        srcXInBytes: 0,
+        srcY: 0,
+        srcMemoryType: src_type,
+        srcHost: src_host,
+        srcDevice: src_device,
+        srcArray: std::ptr::null_mut(),
+        srcPitch: src_pitch,
+        dstXInBytes: 0,
+        dstY: 0,
+        dstMemoryType: sys::CUmemorytype::CU_MEMORYTYPE_DEVICE,
+        dstHost: std::ptr::null_mut(),
+        dstDevice: dst,
+        dstArray: std::ptr::null_mut(),
+        dstPitch: dst_pitch,
+        WidthInBytes: width,
+        Height: rows,
+    };
     stream.context().bind_to_thread().map_err(cuda_err("contexto"))?;
     // SAFETY: src (superficie de NVDEC o plano comprobado con check_plane) y dst (búfer
     // propio) cubren `rows` filas de su pitch; el llamador sincroniza antes de soltar el frame.
