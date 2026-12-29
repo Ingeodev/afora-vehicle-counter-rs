@@ -3,8 +3,7 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread;
 
 use crate::core::afora_error::AforaError;
-use crate::features::detector::application::detector::{DetectionFinisher, Detector, Inferred};
-use crate::features::detector::ports::preprocessor::Preprocessor;
+use crate::features::detector::application::detector::{BatchPreparer, DetectionFinisher, Detector, Inferred, Prepared};
 use crate::features::media_source::media_source_factory::{MediaSourceChoice, MediaSourceFactory};
 use crate::features::pipeline::adapters::tracking_stage::TrackingStage;
 use crate::features::pipeline::ports::pipeline::{Pipeline, RunSummary};
@@ -13,6 +12,7 @@ use crate::shared::domain::video_info::VideoInfo;
 use crate::stacktrace;
 
 type Batch = Vec<Arc<Frame>>;
+type Preprocessed = (Batch, Prepared);
 type Detected = (Batch, Inferred);
 
 /// Lotes en espera entre dos etapas. Con 0 (cita) cada etapa entrega su lote cuando la
@@ -20,13 +20,11 @@ type Detected = (Batch, Inferred);
 /// completos en memoria por canal (unos 88 MB con 8 frames a 1440p).
 const QUEUE_BATCHES: usize = 0;
 
-/// Pipeline por etapas: un hilo lector (decodificación y RGB), un hilo detector
-/// (preprocesado con rayon e inferencia) y el postproceso, el tracking y la publicación en
-/// el hilo que llama a `run`, unidos por canales con límite. La lectura del lote siguiente
-/// y el postproceso del anterior se solapan con la inferencia del actual.
-///
-/// shortcut: preprocesado e inferencia comparten hilo; separarlos si el profiling en GPU
-/// sigue mostrando el preprocesado en el camino crítico.
+/// Pipeline por etapas: un hilo lector (decodificación y RGB), un hilo de preprocesado
+/// (letterbox con rayon), un hilo detector (solo inferencia) y el postproceso, el tracking
+/// y la publicación en el hilo que llama a `run`, unidos por canales con límite. Así la
+/// inferencia de un lote se solapa con la lectura y el preprocesado de los siguientes y con
+/// el postproceso del anterior.
 pub struct StagedPipeline<'a> {
     media_source: MediaSourceChoice,
     detector: &'a mut Detector,
@@ -49,9 +47,11 @@ impl<'a> StagedPipeline<'a> {
         if let Err(e) = self.stage.start(self.video_info.clone()) {
             return (Err(e), Vec::new());
         }
-        let batch_size = self.detector.preprocessor.batch_size().max(1) as usize;
-        let (to_detector, from_reader) = sync_channel(QUEUE_BATCHES);
+        let batch_size = self.detector.batch_size().max(1) as usize;
+        let (to_preprocess, from_reader) = sync_channel(QUEUE_BATCHES);
+        let (to_detector, from_preprocess) = sync_channel(QUEUE_BATCHES);
         let (to_tracking, from_detector) = sync_channel(QUEUE_BATCHES);
+        let preparer = self.detector.preparer();
         let choice = self.media_source.clone();
         let finisher = self.detector.finisher();
         let detector = &mut *self.detector;
@@ -60,19 +60,22 @@ impl<'a> StagedPipeline<'a> {
         thread::scope(|s| {
             let reader = thread::Builder::new()
                 .name("reader".into())
-                .spawn_scoped(s, move || read_batches(choice, batch_size, to_detector));
+                .spawn_scoped(s, move || read_batches(choice, batch_size, to_preprocess));
+            let preprocessing = thread::Builder::new()
+                .name("preprocess".into())
+                .spawn_scoped(s, move || preprocess_batches(&preparer, from_reader, to_detector));
             let detecting = thread::Builder::new()
                 .name("detector".into())
-                .spawn_scoped(s, move || detect_batches(detector, from_reader, to_tracking));
-            let (reader, _detecting) = match (reader, detecting) {
-                (Ok(r), Ok(d)) => (r, d),
-                (Err(e), _) | (_, Err(e)) => {
+                .spawn_scoped(s, move || detect_batches(detector, from_preprocess, to_tracking));
+            let reader = match (reader, preprocessing, detecting) {
+                (Ok(r), Ok(_), Ok(_)) => r,
+                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
                     let msg = format!("no se pudo crear un hilo del pipeline: {e}");
                     return (Err(AforaError::ConfigurationError(msg)), Vec::new());
                 }
             };
-            // Al volver (fin o error) se suelta `from_detector`: el detector y luego el lector
-            // ven su canal cerrado y terminan.
+            // Al volver (fin o error) se suelta `from_detector`: cada etapa anterior ve su
+            // canal cerrado y termina.
             let result = track_batches(stage, &finisher, from_detector);
             // Un pánico del lector se propaga como el de cualquier hilo del scope.
             let warnings = reader.join().unwrap_or_default();
@@ -113,15 +116,32 @@ fn read_batches(choice: MediaSourceChoice, batch_size: usize, out: SyncSender<Re
     }
 }
 
-fn detect_batches(
-    detector: &mut Detector,
+fn preprocess_batches(
+    preparer: &BatchPreparer,
     input: Receiver<Result<Batch, AforaError>>,
-    out: SyncSender<Result<Detected, AforaError>>,
+    out: SyncSender<Result<Preprocessed, AforaError>>,
 ) {
     for batch in input {
-        let detected = batch.and_then(|batch| {
+        let prepared = batch.and_then(|batch| {
+            let prepared = preparer.prepare(batch.clone())?;
+            Ok((batch, prepared))
+        });
+        let failed = prepared.is_err();
+        if out.send(prepared).is_err() || failed {
+            return;
+        }
+    }
+}
+
+fn detect_batches(
+    detector: &mut Detector,
+    input: Receiver<Result<Preprocessed, AforaError>>,
+    out: SyncSender<Result<Detected, AforaError>>,
+) {
+    for prepared in input {
+        let detected = prepared.and_then(|(batch, prepared)| {
             let first = batch[0].index;
-            let inferred = stacktrace!("detection", "pipeline", frame = first, detector.infer(batch.clone()))?;
+            let inferred = stacktrace!("detection", "pipeline", frame = first, detector.run(prepared))?;
             Ok((batch, inferred))
         });
         let failed = detected.is_err();

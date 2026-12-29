@@ -34,10 +34,10 @@ impl Postprocessor for PicodetPostprocessor {
         }
     }
 
-    fn postprocess(&self, output: TensorOutput, original_size: (u32, u32)) -> Result<Vec<Vec<Detection>>, AforaError> {
+    fn postprocess(&self, output: &TensorOutput, original_size: (u32, u32)) -> Result<Vec<Vec<Detection>>, AforaError> {
         let side = self.input_side as f32;
         let scale = (original_size.0 as f32 / side, original_size.1 as f32 / side);
-        postprocess_boxes_and_class_scores(&output, self.conf_threshold, self.nms_iou_threshold, scale, original_size)
+        postprocess_boxes_and_class_scores(output, self.conf_threshold, self.nms_iou_threshold, scale, original_size)
     }
 
     fn name() -> &'static str {

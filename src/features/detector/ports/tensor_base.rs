@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 
 use crate::features::detector::application::helpers::{bytes_to_f32, f32_slice_to_bytes};
+use crate::shared::utilities::f32_pool;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TensorDType {
@@ -81,6 +82,13 @@ impl TensorData {
         match self {
             Self::F32(v) => Cow::Borrowed(v),
             Self::Bytes(b) => Cow::Owned(bytes_to_f32(b)),
+        }
+    }
+
+    /// Devuelve el búfer f32 al pool para el lote siguiente.
+    pub fn recycle(self) {
+        if let Self::F32(v) = self {
+            f32_pool::give(v);
         }
     }
 

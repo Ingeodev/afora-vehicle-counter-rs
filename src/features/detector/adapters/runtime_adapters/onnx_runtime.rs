@@ -11,6 +11,8 @@ use crate::features::detector::ports::inference_runtime::{InferenceRuntime, Infe
 use crate::features::detector::ports::tensor_base::{TensorDType, TensorData, TensorLayout, TensorSpec};
 use crate::features::detector::ports::tensor_input::TensorInput;
 use crate::features::detector::ports::tensor_output::TensorOutput;
+use crate::shared::utilities::f32_pool;
+use crate::stacktrace;
 
 pub struct OnnxRuntime {
     session: Session,
@@ -28,12 +30,16 @@ pub struct OnnxRuntime {
 /// en vez de pasar por un búfer intermedio, y las entradas se reservan una sola vez.
 /// Medido en una RTX 3090 con lote 16: la copia desde memoria normal costaba ~30 ms.
 ///
-/// shortcut: el preprocesado aún escribe en su propio Vec y aquí se copia (~13 ms por
+/// shortcut: el preprocesado aún escribe en su propio Vec y aquí se copia (~7 ms por
 /// lote); que escriba directo en el búfer fijado exige que el runtime se lo preste.
 struct PinnedIo {
     binding: IoBinding,
     /// Por nombre de entrada; se rehace si cambia la forma (el último lote, más corto).
     inputs: HashMap<String, Tensor<f32>>,
+    output_info: MemoryInfo,
+    /// Lote para el que las salidas están enlazadas a búferes propios. Sin ellos ORT
+    /// reserva y libera ~44 MB de memoria fijada en cada lote (~25 ms en una RTX 3090).
+    outputs_for_batch: Option<i64>,
     /// Va al final: los tensores que reservó se sueltan antes que él.
     allocator: Allocator,
 }
@@ -52,7 +58,32 @@ impl PinnedIo {
         for name in output_names {
             binding.bind_output_to_device(name.as_str(), &output_info)?;
         }
-        Ok(Self { binding, inputs: HashMap::new(), allocator })
+        Ok(Self { binding, inputs: HashMap::new(), output_info, outputs_for_batch: None, allocator })
+    }
+
+    /// Antes de correr un lote: si las salidas no están hechas para este tamaño de lote,
+    /// deja que ORT las reserve esta vez (la forma de salida aún no se conoce).
+    fn prepare_outputs(&mut self, batch: i64, names: &[String]) -> ort::Result<()> {
+        if self.outputs_for_batch != Some(batch) {
+            self.outputs_for_batch = None;
+            for name in names {
+                self.binding.bind_output_to_device(name.as_str(), &self.output_info)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Tras el primer lote de un tamaño, enlaza búferes propios con las formas observadas.
+    fn keep_outputs(&mut self, batch: i64, output: &TensorOutput) -> ort::Result<()> {
+        if self.outputs_for_batch == Some(batch) {
+            return Ok(());
+        }
+        for (name, _, spec) in &output.tensors {
+            let tensor = Tensor::<f32>::new(&self.allocator, spec.shape.clone())?;
+            self.binding.bind_output(name.as_str(), tensor)?;
+        }
+        self.outputs_for_batch = Some(batch);
+        Ok(())
     }
 
     /// Copia la entrada a su búfer fijado y la enlaza.
@@ -182,14 +213,22 @@ impl InferenceRuntime for OnnxRuntime {
         let input_err = |name: &str, e: ort::Error| AforaError::InferenceError(format!("entrada '{name}': {e}"));
 
         if let Some(pinned) = &mut self.pinned {
-            for ((name, input), data) in given.iter().zip(&views) {
-                pinned.bind(name, &input.spec.shape, data).map_err(|e| input_err(name, e))?;
-            }
-            let outputs = self
-                .session
-                .run_binding(&pinned.binding)
-                .map_err(|e| AforaError::InferenceError(e.to_string()))?;
-            return collect_outputs(&self.output_names, &outputs);
+            stacktrace!("ort_bind_inputs", "runtime_inference", {
+                for ((name, input), data) in given.iter().zip(&views) {
+                    pinned.bind(name, &input.spec.shape, data).map_err(|e| input_err(name, e))?;
+                }
+                Ok::<_, AforaError>(())
+            })?;
+            let batch = image.spec.shape[0];
+            let run_err = |e: ort::Error| AforaError::InferenceError(e.to_string());
+            pinned.prepare_outputs(batch, &self.output_names).map_err(run_err)?;
+            let output = {
+                let outputs = stacktrace!("ort_run", "runtime_inference",
+                    self.session.run_binding(&pinned.binding).map_err(run_err))?;
+                stacktrace!("ort_collect_outputs", "runtime_inference", collect_outputs(&self.output_names, &outputs))?
+            };
+            pinned.keep_outputs(batch, &output).map_err(run_err)?;
+            return Ok(output);
         }
 
         // Vistas f32 sobre los datos del preprocesado: ORT los lee sin copiarlos antes.
@@ -232,7 +271,11 @@ fn collect_outputs(names: &[String], outputs: &SessionOutputs<'_>) -> Result<Ten
             .map_err(|e| AforaError::InferenceError(format!("salida '{name}': {e}")))?;
         tensors.push((
             name.clone(),
-            TensorData::F32(data.to_vec()),
+            TensorData::F32({
+                let mut v = f32_pool::take(data.len());
+                v.copy_from_slice(data);
+                v
+            }),
             TensorSpec::new(shape.to_vec(), TensorDType::F32, TensorLayout::Nchw),
         ));
     }

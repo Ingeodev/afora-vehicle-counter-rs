@@ -59,7 +59,7 @@ impl Postprocessor for YolosPostprocessor {
             nms_iou_threshold: cfg.nms_iou_threshold,
         }
     }
-    fn postprocess(&self, output: TensorOutput, original_size: (u32, u32)) -> Result<Vec<Vec<Detection>>, AforaError> {
+    fn postprocess(&self, output: &TensorOutput, original_size: (u32, u32)) -> Result<Vec<Vec<Detection>>, AforaError> {
         let (_, raw, spec) = output
             .tensors
             .first()

@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use crate::core::afora_error::AforaError;
 use crate::features::detector::application::detector::Detector;
-use crate::features::detector::ports::preprocessor::Preprocessor;
 use crate::features::media_source::domain::frame_source::FrameSource;
 use crate::features::media_source::media_source_factory::{MediaSourceChoice, MediaSourceFactory};
 use crate::features::pipeline::adapters::tracking_stage::TrackingStage;
@@ -30,7 +29,7 @@ impl<'a> SequentialPipeline<'a> {
     }
 
     fn process(&mut self, source: &mut dyn FrameSource) -> Result<(), AforaError> {
-        let batch_size = self.detector.preprocessor.batch_size().max(1) as usize;
+        let batch_size = self.detector.batch_size().max(1) as usize;
         let mut next_index = 0u64;
 
         loop {

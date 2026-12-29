@@ -7,7 +7,7 @@ pub trait Postprocessor {
     fn create(cfg: PostprocessorConfig) -> Self;
     fn postprocess(
         &self,
-        output: TensorOutput,
+        output: &TensorOutput,
         original_size: (u32, u32),
     ) -> Result<Vec<Vec<Detection>>, AforaError>;
 

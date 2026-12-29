@@ -8,15 +8,51 @@ use crate::features::detector::ports::inference_runtime::{InferenceRuntime, Infe
 use crate::features::detector::ports::postprocessor::{Postprocessor, PostprocessorConfig};
 use crate::features::detector::ports::preprocessor::{Preprocessor, PreprocessorConfig};
 use crate::features::detector::ports::model_family::ModelFamily;
+use crate::features::detector::ports::tensor_input::TensorInput;
 use crate::features::detector::ports::tensor_output::TensorOutput;
 use crate::shared::domain::frame::Frame;
 use crate::stacktrace;
 
 pub struct Detector {
-    pub(crate) preprocessor: PreprocessorImpl,
+    preparer: BatchPreparer,
     runtime: RuntimeImpl,
     finisher: DetectionFinisher,
+}
+
+/// Preprocesado de un lote: completa el relleno, arma el tensor de entrada y las entradas
+/// extra de la familia. Va aparte del `Detector` para correr en otro hilo que la inferencia.
+#[derive(Clone)]
+pub struct BatchPreparer {
+    preprocessor: Arc<PreprocessorImpl>,
+    /// Lote fijo del modelo; <= 0 si es dinámico.
+    model_batch: i64,
     input_side: u32,
+}
+
+/// Lote preprocesado, listo para la inferencia.
+pub struct Prepared {
+    image: TensorInput,
+    extra: Vec<(&'static str, TensorInput)>,
+    real_len: usize,
+    original_size: (u32, u32),
+}
+
+impl BatchPreparer {
+    pub fn batch_size(&self) -> i64 {
+        self.preprocessor.batch_size()
+    }
+
+    pub fn prepare(&self, mut frames: Vec<Arc<Frame>>) -> Result<Prepared, AforaError> {
+        if frames.is_empty() {
+            return Err(AforaError::PreprocessError("El batch está vacío".into()));
+        }
+        let real_len = pad_batch(&mut frames, self.model_batch);
+        let image = stacktrace!("detection_preprocessing", "detect",
+            self.preprocessor.preprocess(frames.clone())
+        )?;
+        let extra = PostprocessorImpl::extra_inputs(&frames, self.input_side);
+        Ok(Prepared { image, extra, real_len, original_size: frames[0].original_size() })
+    }
 }
 
 /// Salida cruda de la inferencia de un lote, pendiente de postproceso.
@@ -39,8 +75,11 @@ pub struct DetectionFinisher {
 impl DetectionFinisher {
     pub fn finish(&self, inferred: Inferred) -> Result<Vec<Vec<Detection>>, AforaError> {
         let mut detections = stacktrace!("detection_postprocessing", "detect",
-            self.postprocessor.postprocess(inferred.output, inferred.original_size)
+            self.postprocessor.postprocess(&inferred.output, inferred.original_size)
         )?;
+        for (_, data, _) in inferred.output.tensors {
+            data.recycle();
+        }
         detections.truncate(inferred.real_len);
         if let Some(kept) = &self.kept_classes {
             for d in &mut detections {
@@ -94,12 +133,12 @@ impl Detector {
 
         let input_side = postprocessor_config.input_side;
         let postprocessor = PostprocessorImpl::create(postprocessor_config);
+        let model_batch = runtime.input_spec().shape[0];
 
         Ok(Self {
-            preprocessor,
+            preparer: BatchPreparer { preprocessor: Arc::new(preprocessor), model_batch, input_side },
             runtime,
             finisher: DetectionFinisher { postprocessor: Arc::new(postprocessor), kept_classes: None },
-            input_side,
         })
     }
 
@@ -113,6 +152,15 @@ impl Detector {
         self.finisher.clone()
     }
 
+    /// Preprocesado que alimenta a `run`, para usarlo desde otro hilo.
+    pub fn preparer(&self) -> BatchPreparer {
+        self.preparer.clone()
+    }
+
+    pub fn batch_size(&self) -> i64 {
+        self.preparer.batch_size()
+    }
+
     /// Detecta sobre un lote de frames y devuelve una lista de detecciones por frame,
     /// en el mismo orden. Acepta lotes más chicos que el del modelo (el último de un video).
     pub fn detect(&mut self, frames: Vec<Arc<Frame>>) -> Result<Vec<Vec<Detection>>, AforaError> {
@@ -121,25 +169,18 @@ impl Detector {
     }
 
     /// Preprocesa e infiere un lote; el postproceso queda para `DetectionFinisher::finish`.
-    pub fn infer(&mut self, mut frames: Vec<Arc<Frame>>) -> Result<Inferred, AforaError> {
-        if frames.is_empty() {
-            return Err(AforaError::PreprocessError(
-                "El batch está vacío".into(),
-            ));
-        }
+    pub fn infer(&mut self, frames: Vec<Arc<Frame>>) -> Result<Inferred, AforaError> {
+        let prepared = self.preparer.prepare(frames)?;
+        self.run(prepared)
+    }
 
-        let real_len = pad_batch(&mut frames, self.runtime.input_spec().shape[0]);
-
-        let image = stacktrace!("detection_preprocessing", "detect",
-            self.preprocessor.preprocess(frames.clone())
-        )?;
-        let extra = PostprocessorImpl::extra_inputs(&frames, self.input_side);
-
+    /// Infiere un lote ya preprocesado por `BatchPreparer::prepare`.
+    pub fn run(&mut self, prepared: Prepared) -> Result<Inferred, AforaError> {
         let output = stacktrace!("detection_inference", "detect",
-            self.runtime.run(&image, &extra)
+            self.runtime.run(&prepared.image, &prepared.extra)
         )?;
-
-        Ok(Inferred { output, real_len, original_size: frames[0].original_size() })
+        prepared.image.data.recycle();
+        Ok(Inferred { output, real_len: prepared.real_len, original_size: prepared.original_size })
     }
 }
 

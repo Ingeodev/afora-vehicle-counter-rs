@@ -7,6 +7,7 @@ use crate::core::afora_error::AforaError;
 use crate::features::detector::ports::tensor_base::{TensorDType, TensorLayout, TensorSpec};
 use crate::features::detector::ports::tensor_input::TensorInput;
 use crate::shared::domain::frame::Frame;
+use crate::shared::utilities::f32_pool;
 use crate::shared::utilities::letterbox_transform::LetterboxTransform;
 
 use crate::stacktrace;
@@ -96,7 +97,8 @@ impl PreprocessingEngine {
         let elements_per_frame = 3 * side * side;
 
         let mut buffer = stacktrace!("alloc_output_buffer", "preprocessing", {
-            vec![0.0f32; batch_size * elements_per_frame]
+            // Del pool: el empaquetado escribe cada elemento, también el relleno.
+            f32_pool::take(batch_size * elements_per_frame)
         });
 
         buffer
