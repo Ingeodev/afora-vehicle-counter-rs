@@ -6,3 +6,4 @@ profiling/runs/*
 
 # El .gitignore raíz ignora *.csv; el histórico sí se versiona
 !profiling/history.csv
+vast/*
