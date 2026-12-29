@@ -8,14 +8,19 @@ use ffmpeg::software::scaling::{context::Context as ScalingContext, flag::Flags}
 use ffmpeg::util::frame::video::Video as FfmpegVideoFrame;
 
 use crate::core::afora_error::AforaError;
+use crate::features::media_source::adapters::yuv_to_rgb::{BandConverter, Interleaved, Planes};
 use crate::features::media_source::domain::frame_source::FrameSource;
 use crate::shared::domain::frame::Frame;
 use crate::shared::utilities::video_probe::ts_to_us;
+use crate::stacktrace;
 
 pub struct VideoSource {
     ictx: ffmpeg::format::context::Input,
     decoder: ffmpeg::decoder::Video,
-    scaler: ScalingContext,
+    /// Se crea con el primer frame: con NVDEC el formato solo se conoce al decodificar.
+    converter: Option<Converter>,
+    /// Destino reutilizado al bajar de la GPU un frame de NVDEC.
+    downloaded: FfmpegVideoFrame,
     video_stream_index: usize,
     frame_queue: VecDeque<Frame>,
     eof_sent: bool,
@@ -70,8 +75,13 @@ impl VideoSource {
         let mut context_decoder =
             ffmpeg::codec::context::Context::from_parameters(stream.parameters())
                 .map_err(|e| AforaError::MediaError(e.to_string()))?;
+        // HEVC es de decodificación exacta: NVDEC entrega los mismos píxeles que la CPU.
+        #[cfg(feature = "cuda")]
+        nvdec::attach(&mut context_decoder);
         // Sin esto libavcodec decodifica con 1 hilo: HEVC 1440p rinde 3x tiempo real en vez de 14x.
         // count 0 = un hilo por núcleo; Frame añade unos frames de latencia, aceptable aquí.
+        // Se mantiene con NVDEC: si su inicio falla (p. ej. un contenedor sin la capacidad
+        // `video`), FFmpeg sigue en CPU sin avisar y con un hilo quedaría 4 veces más lento.
         context_decoder.set_threading(ffmpeg::codec::threading::Config {
             kind: ffmpeg::codec::threading::Type::Frame,
             count: 0,
@@ -82,21 +92,11 @@ impl VideoSource {
             .video()
             .map_err(|e| AforaError::MediaError(e.to_string()))?;
 
-        let scaler = ScalingContext::get(
-            decoder.format(),
-            decoder.width(),
-            decoder.height(),
-            Pixel::RGB24,
-            decoder.width(),
-            decoder.height(),
-            Flags::BILINEAR,
-        )
-            .map_err(|e| AforaError::MediaError(e.to_string()))?;
-
         Ok(Self {
             ictx,
             decoder,
-            scaler,
+            converter: None,
+            downloaded: FfmpegVideoFrame::empty(),
             video_stream_index,
             frame_queue: VecDeque::new(),
             eof_sent: false,
@@ -123,11 +123,8 @@ impl VideoSource {
     /// y los empuja ya convertidos a `Frame` en la cola interna.
     fn drain_decoder(&mut self) -> Result<(), AforaError> {
         let mut decoded = FfmpegVideoFrame::empty();
-        while self.decoder.receive_frame(&mut decoded).is_ok() {
-            let mut rgb_frame = FfmpegVideoFrame::empty();
-            self.scaler
-                .run(&decoded, &mut rgb_frame)
-                .map_err(|e| AforaError::MediaError(e.to_string()))?;
+        while stacktrace!("decode", "media", self.decoder.receive_frame(&mut decoded).is_ok()) {
+            let data = self.to_rgb(&decoded)?;
 
             let (pts, repaired) =
                 resolve_pts(decoded.timestamp(), self.time.prev_pts, self.time.frame_duration);
@@ -138,33 +135,154 @@ impl VideoSource {
             let index = self.time.next_index;
             self.time.next_index += 1;
 
-            self.frame_queue.push_back(ffmpeg_frame_to_frame(
-                &rgb_frame,
+            self.frame_queue.push_back(Frame {
                 index,
                 pts,
-                ts_to_us(pts - start, self.time.time_base),
-            ));
+                pts_us: ts_to_us(pts - start, self.time.time_base),
+                width: decoded.width(),
+                height: decoded.height(),
+                data,
+            });
         }
         Ok(())
     }
+
+    /// RGB24 compacto (stride = width * 3) del frame decodificado.
+    fn to_rgb(&mut self, decoded: &FfmpegVideoFrame) -> Result<Vec<u8>, AforaError> {
+        let source = if decoded.format() == Pixel::CUDA {
+            stacktrace!("nvdec_download", "media", {
+                let r = unsafe {
+                    ffmpeg::ffi::av_hwframe_transfer_data(self.downloaded.as_mut_ptr(), decoded.as_ptr(), 0)
+                };
+                if r < 0 {
+                    return Err(AforaError::MediaError(format!("no se pudo bajar el frame de NVDEC: {}", ffmpeg::Error::from(r))));
+                }
+            });
+            // El frame bajado no trae el rango de color; vale el del decodificado.
+            self.downloaded.set_color_range(decoded.color_range());
+            &self.downloaded
+        } else {
+            decoded
+        };
+
+        let (w, h) = (source.width(), source.height());
+        let fresh = match &self.converter {
+            Some(c) => !c.matches(source.format(), w, h),
+            None => true,
+        };
+        if fresh {
+            self.converter = Some(Converter::new(source)?);
+        }
+        let converter = self.converter.as_mut().unwrap();
+        stacktrace!("yuv_to_rgb", "media", converter.convert(source))
+    }
 }
 
-/// Copia respetando el linesize/stride real del plane RGB24 de FFmpeg,
-/// que casi nunca coincide con width * 3.
-fn ffmpeg_frame_to_frame(rgb_frame: &FfmpegVideoFrame, index: u64, pts: i64, pts_us: i64) -> Frame {
-    let width = rgb_frame.width();
-    let height = rgb_frame.height();
-    let stride = rgb_frame.stride(0);
-    let plane = rgb_frame.data(0);
-    let row_bytes = width as usize * 3;
+/// Pasa los frames decodificados a RGB24.
+enum Converter {
+    /// YUV 4:2:0 de 8 bits, planar o NV12: por franjas en paralelo.
+    Bands { format: Pixel, bands: BandConverter },
+    /// Cualquier otro formato: swscale de una vez y copia fila a fila.
+    Whole { format: Pixel, width: u32, height: u32, scaler: ScalingContext },
+}
 
-    let mut data = Vec::with_capacity(row_bytes * height as usize);
-    for y in 0..height as usize {
-        let start = y * stride;
-        data.extend_from_slice(&plane[start..start + row_bytes]);
+// SAFETY: el contexto de swscale solo lo usa el hilo que tiene al lector.
+unsafe impl Send for Converter {}
+
+impl Converter {
+    fn new(frame: &FfmpegVideoFrame) -> Result<Self, AforaError> {
+        let (format, w, h) = (frame.format(), frame.width(), frame.height());
+        let full_range = frame.color_range() == ffmpeg::util::color::Range::JPEG;
+        let planar = match format {
+            Pixel::YUV420P | Pixel::YUVJ420P => Some(format),
+            // Mismos píxeles que el YUVJ420P que entrega el decodificador por CPU.
+            Pixel::NV12 => Some(if full_range { Pixel::YUVJ420P } else { Pixel::YUV420P }),
+            _ => None,
+        };
+        Ok(match planar {
+            Some(planar) => Converter::Bands { format, bands: BandConverter::new(planar, w, h)? },
+            None => Converter::Whole {
+                format,
+                width: w,
+                height: h,
+                scaler: ScalingContext::get(format, w, h, Pixel::RGB24, w, h, Flags::BILINEAR)
+                    .map_err(|e| AforaError::MediaError(e.to_string()))?,
+            },
+        })
     }
 
-    Frame { index, pts, pts_us, width, height, data }
+    fn matches(&self, format: Pixel, width: u32, height: u32) -> bool {
+        match self {
+            Converter::Bands { format: f, bands } => *f == format && bands.matches(width, height),
+            Converter::Whole { format: f, width: w, height: h, .. } => (*f, *w, *h) == (format, width, height),
+        }
+    }
+
+    fn convert(&mut self, frame: &FfmpegVideoFrame) -> Result<Vec<u8>, AforaError> {
+        let plane = |p: usize| (frame.data(p).as_ptr(), frame.stride(p));
+        match self {
+            Converter::Bands { format: Pixel::NV12, bands } => {
+                Ok(bands.convert_nv12(Interleaved { y: plane(0), uv: plane(1) }))
+            }
+            Converter::Bands { bands, .. } => Ok(bands.convert(Planes { y: plane(0), u: plane(1), v: plane(2) })),
+            Converter::Whole { scaler, width, height, .. } => {
+                let mut rgb = FfmpegVideoFrame::empty();
+                scaler.run(frame, &mut rgb).map_err(|e| AforaError::MediaError(e.to_string()))?;
+                // El stride de FFmpeg casi nunca coincide con width * 3.
+                let row = *width as usize * 3;
+                let mut data = Vec::with_capacity(row * *height as usize);
+                for y in 0..*height as usize {
+                    data.extend_from_slice(&rgb.data(0)[y * rgb.stride(0)..][..row]);
+                }
+                Ok(data)
+            }
+        }
+    }
+}
+
+/// Decodificación en la GPU con NVDEC, si la hay.
+#[cfg(feature = "cuda")]
+mod nvdec {
+    use ffmpeg_next as ffmpeg;
+    use ffmpeg::ffi::{self, AVCodecContext, AVPixelFormat};
+
+    /// Asocia un dispositivo CUDA al decodificador. Sin GPU o sin soporte en FFmpeg no hace
+    /// nada y se decodifica en CPU; si NVDEC no inicia, FFmpeg pide otro formato y
+    /// `prefer_cuda` cae al de software. Los frames de NVDEC se ven en el span `nvdec_download`.
+    pub fn attach(ctx: &mut ffmpeg::codec::context::Context) {
+        let mut device = std::ptr::null_mut();
+        let r = unsafe {
+            ffi::av_hwdevice_ctx_create(
+                &mut device,
+                ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if r < 0 {
+            return;
+        }
+        unsafe {
+            let raw = ctx.as_mut_ptr();
+            // El contexto del códec queda como dueño de la referencia y la libera al cerrarse.
+            (*raw).hw_device_ctx = device;
+            (*raw).get_format = Some(prefer_cuda);
+        }
+    }
+
+    unsafe extern "C" fn prefer_cuda(ctx: *mut AVCodecContext, formats: *const AVPixelFormat) -> AVPixelFormat {
+        let mut p = formats;
+        unsafe {
+            while *p != AVPixelFormat::AV_PIX_FMT_NONE {
+                if *p == AVPixelFormat::AV_PIX_FMT_CUDA {
+                    return *p;
+                }
+                p = p.add(1);
+            }
+            ffi::avcodec_default_get_format(ctx, formats)
+        }
+    }
 }
 
 /// PTS que se asigna a un frame y si hubo que repararlo. Usa el timestamp de mejor esfuerzo
