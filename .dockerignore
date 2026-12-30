@@ -1,0 +1,10 @@
+# Contexto de docker/Dockerfile: solo lo que copia. Nada de videos, resultados ni secretos.
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!assets/fonts
+!assets/models/ppyoloe_plus_s/ppyoloe_plus_crn_s_80e_coco.onnx
+!bench/configs
+!scripts/e2e
+crates/*/target
