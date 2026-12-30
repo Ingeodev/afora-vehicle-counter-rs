@@ -8,6 +8,7 @@
 #   MOTOR_GET/PUT          motor de TensorRT para la huella de esta GPU (tar de trt_cache/)
 #   HUELLA_CC              capacidad de cómputo esperada (p. ej. 8.6): si no coincide, no se sube el motor
 #   CONFIG, TRABAJOS       config del procesamiento y videos a la vez (por defecto 4)
+# Los errores "imagen:" no dependen del host: el orquestador no reintenta en otro.
 # Pasos: autoprueba -> motor (descarga o construcción) en paralelo con las descargas -> por cada
 # video: procesar, borrar el video, subir el aftrk -> fin. Un error fatal se reporta y sale con 1.
 set -uo pipefail
@@ -36,7 +37,8 @@ trap 'kill $LATIDO 2>/dev/null; subir_eventos' EXIT
 CC="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1)" || true
 GPU="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1)" || true
 [[ -n $CC ]] || fallar "sin GPU visible (nvidia-smi)"
-for f in target/release/lib*.so; do ldd "$f" | grep -q "not found" && fallar "faltan bibliotecas de $(basename "$f")"; done
+for f in target/release/lib*.so; do ldd "$f" | grep -q "not found" && fallar "imagen: faltan bibliotecas de $(basename "$f")"; done
+ldconfig -p | grep -q libnvrtc.so.12 || fallar "imagen: falta libnvrtc.so.12"
 LIBRE=$(df -Pm "$W" | awk 'NR==2{print $4}')
 (( LIBRE > 8000 )) || fallar "poco disco: ${LIBRE} MB"
 ev - "autoprueba_ok:${GPU// /_}:cc$CC:${AFORA_IMAGEN:-?}:${LIBRE}MB"
@@ -51,7 +53,7 @@ CACHE=assets/models/ppyoloe_plus_s
     target/release/afora-cli run --config "$CONFIG" --input assets/calentar.mp4 --output "$W/calentar" \
       --set output.video.enabled=false --set profiling.enabled=false --set input.nvdec=false \
       --set detection.gpu_preprocess=true --set pipeline.mode=staged > "$W/logs/calentar.log" 2>&1 \
-      || { ev - motor_construccion_fallo; tail -5 "$W/logs/calentar.log"; exit 1; }
+      || { ev - "motor_construccion_fallo:$(grep -m1 -i error "$W/logs/calentar.log" | tr ',\n' ';  ' | cut -c1-200)"; tail -5 "$W/logs/calentar.log"; exit 1; }
     ev - motor_construido
     if [[ $CC == "${HUELLA_CC:-}" ]]; then
       tar -cf "$W/motor.tar" -C "$CACHE" trt_cache && curl -fsS -T "$W/motor.tar" "$MOTOR_PUT" && ev - motor_subido
@@ -83,7 +85,7 @@ activos() { local n=0 p; for p in $(jobs -rp); do [[ $p == "$LATIDO" || $p == "$
 ev - trabajador_inicio
 HECHOS=0 ESPERA=0
 while :; do
-  kill -0 $MOTOR 2>/dev/null || [[ -f $W/motor_listo ]] || fallar "no hay motor de TensorRT"
+  kill -0 $MOTOR 2>/dev/null || [[ -f $W/motor_listo ]] || fallar "imagen: no se pudo construir el motor de TensorRT"
   if ! curl -fsS -o "$W/manifiesto.txt" "$MANIFIESTO_URL" 2>/dev/null; then
     sleep 2; ESPERA=$((ESPERA + 2)); (( ESPERA < 7200 )) || fallar "manifiesto inaccesible 2 h"; continue
   fi
@@ -100,6 +102,6 @@ while :; do
   done
   sleep 2
 done
-wait $MOTOR || fallar "no hay motor de TensorRT"
+wait $MOTOR || fallar "imagen: no se pudo construir el motor de TensorRT"
 for p in $(jobs -rp); do [[ $p == "$LATIDO" ]] || wait "$p"; done
 ev - trabajador_fin

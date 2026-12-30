@@ -42,6 +42,9 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
     # El recurso del builder para Windows (1.9 GB) solo sirve para compilar motores de Windows.
     && rm -f /usr/lib/x86_64-linux-gnu/libnvinfer_builder_resource_win.so* \
     && rm -rf /var/lib/apt/lists/*
+# NVRTC: el kernel del preprocesado en GPU se compila al arrancar. Capa aparte para no rehacer la grande.
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends cuda-nvrtc-12-6 \
+    && rm -rf /var/lib/apt/lists/*
 # FFmpeg (solo bibliotecas) y utilidades del trabajador.
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
       libavcodec60 libavformat60 libavutil58 libswscale7 libswresample4 libavdevice60 libavfilter9 \

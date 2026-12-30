@@ -17,6 +17,7 @@ DOCKER_BUILDKIT=1 docker build -f "$ROOT/docker/Dockerfile" --build-context aftr
 # Sin GPU: el binario arranca y cada biblioteca de ONNX Runtime encuentra sus dependencias.
 docker run --rm --entrypoint bash "$IMG" -c '
   target/release/afora-cli --help >/dev/null && echo "binario: ok"
+  ldconfig -p | grep -q libnvrtc.so.12 && echo "libnvrtc.so.12: ok" || { echo "libnvrtc.so.12: FALTA"; exit 1; }
   for f in target/release/lib*.so; do
     faltan=$(ldd "$f" | grep "not found" | grep -v libcuda.so || true)
     [ -z "$faltan" ] && echo "$(basename $f): ok" || { echo "$(basename $f): FALTA $faltan"; exit 1; }
