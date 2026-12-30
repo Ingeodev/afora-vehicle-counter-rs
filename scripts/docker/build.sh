@@ -7,7 +7,8 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 REPO="${1:-afora-vc}"
-TAG="$(git -C "$ROOT" rev-parse --short HEAD)$(git -C "$ROOT" diff --quiet HEAD -- crates Cargo.lock docker || echo -sucio)"
+# -I: el reordenamiento de [[patch.unused]] que cargo hace en Cargo.lock con los parches locales no cuenta.
+TAG="$(git -C "$ROOT" rev-parse --short HEAD)$(git -C "$ROOT" diff --quiet -I'^(\[\[patch\.unused\]\]|name = .*|version = .*)?$' HEAD -- crates Cargo.lock docker || echo -sucio)"
 IMG="$REPO:ppyoloe-$TAG"
 
 DOCKER_BUILDKIT=1 docker build -f "$ROOT/docker/Dockerfile" --build-context aftrk="$ROOT/../aftrk" \
