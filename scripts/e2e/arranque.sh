@@ -18,7 +18,10 @@ W=/tmp/afora; mkdir -p "$W/videos" "$W/out" "$W/logs"
 EVF="$W/eventos.csv"; echo "t_epoch,actor,video,evento" > "$EVF"
 ev() { echo "$(date +%s.%N),instancia,$1,$2" >> "$EVF"; echo "[$(date +%T)] $1 $2"; }
 subir_eventos() { [[ -n ${EVENTOS_URL:-} ]] && curl -fsS --retry 2 -T "$EVF" "$EVENTOS_URL" >/dev/null 2>&1; }
-fallar() { ev - "error:$1"; subir_eventos; exit 1; }
+# Vast reinicia el contenedor si el ENTRYPOINT sale, y el reinicio sobrescribe los eventos: al
+# terminar (bien o mal) se queda esperando a que el orquestador destruya la instancia.
+quieto() { subir_eventos; kill "${LATIDO:-}" 2>/dev/null; exec sleep infinity; }
+fallar() { ev - "error:$1"; quieto; }
 ev - arranque
 
 # --- Configuración desde R2.
@@ -31,7 +34,6 @@ done < "$W/arranque.env"
 CONFIG="${CONFIG:-bench/configs/ppyoloe_s_trt_fp16_f32.yaml}" TRABAJOS="${TRABAJOS:-4}"
 for k in MANIFIESTO_URL EVENTOS_URL MOTOR_GET MOTOR_PUT; do [[ -n ${!k:-} ]] || fallar "falta $k en el arranque"; done
 ( while :; do subir_eventos; sleep 5; done ) & LATIDO=$!
-trap 'kill $LATIDO 2>/dev/null; subir_eventos' EXIT
 
 # --- Autoprueba: GPU, bibliotecas, disco.
 CC="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1)" || true
@@ -105,3 +107,4 @@ done
 wait $MOTOR || fallar "imagen: no se pudo construir el motor de TensorRT"
 for p in $(jobs -rp); do [[ $p == "$LATIDO" ]] || wait "$p"; done
 ev - trabajador_fin
+quieto

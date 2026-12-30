@@ -145,7 +145,8 @@ wait $SUBIDA || true
 
 # --- Verificación y cierre. Los relojes de Vast van por NTP: sin corrección de reloj.
 echo '{"offset_instancia_s": 0, "rtt_s": null}' > "$LOCAL/reloj.json"
-"${S3[@]}" ls "s3://$R2_BUCKET/$RUN/aftrk/" | tee "$LOCAL/aftrk_en_r2.txt"
+# `s3 ls` no acepta --only-show-errors: sin "${S3[@]}".
+aws s3 --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" ls "s3://$R2_BUCKET/$RUN/aftrk/" | tee "$LOCAL/aftrk_en_r2.txt"
 ev local - verificado
 destruir; trap - EXIT
 FALTAN=0; for V in "$@"; do N="$(basename "$V")"; grep -q " ${N%.*}.aftrk$" "$LOCAL/aftrk_en_r2.txt" || { echo "falta: ${N%.*}.aftrk"; FALTAN=1; }; done
