@@ -64,9 +64,13 @@ def resumir(carpeta):
         for a, b, etapa in VIDEO:
             if (v, a) in t and (v, b) in t and t[v, b] - t[v, a] >= 0.5:
                 tramos.append({"carril": carril(v), "etapa": etapa, "inicio_s": round(t[v, a], 1), "fin_s": round(t[v, b], 1)})
-        # aforo_v2.sh no encola: el video espera desde que termina de subir hasta que la instancia lo pide.
-        if (v, "encolado") not in t and (v, "subida_fin") in t and (v, "descarga_inicio") in t and t[v, "descarga_inicio"] - t[v, "subida_fin"] >= 0.5:
-            tramos.append({"carril": carril(v), "etapa": "espera de la instancia", "inicio_s": round(t[v, "subida_fin"], 1), "fin_s": round(t[v, "descarga_inicio"], 1)})
+        # aforo_v2.sh no encola: entre la subida y la descarga, el video espera a que la instancia arranque
+        # y, después, a que termine la descarga del anterior (la instancia baja un video a la vez).
+        if (v, "encolado") not in t and (v, "subida_fin") in t and (v, "descarga_inicio") in t:
+            a, b, lista = t[v, "subida_fin"], t[v, "descarga_inicio"], t.get(("-", "trabajador_inicio"), t[v, "descarga_inicio"])
+            for ini, fin, etapa in ((a, min(lista, b), "espera de la instancia"), (max(a, lista), b, "cola de descarga")):
+                if fin - ini >= 0.5:
+                    tramos.append({"carril": carril(v), "etapa": etapa, "inicio_s": round(ini, 1), "fin_s": round(fin, 1)})
     if ("-", "trabajador_terminado") in t and ("-", "instancia_destruida") in t:
         tramos.append({"carril": "instancia", "etapa": "verificar y destruir",
                        "inicio_s": round(t["-", "trabajador_terminado"], 1), "fin_s": round(t["-", "instancia_destruida"], 1)})

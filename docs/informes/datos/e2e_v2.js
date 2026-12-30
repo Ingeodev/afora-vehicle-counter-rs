@@ -57,7 +57,7 @@ window.DATOS.e2e_v2 = {
    "carril": "video 22 · 16:00",
    "etapa": "espera de la instancia",
    "inicio_s": 14.8,
-   "fin_s": 42.4
+   "fin_s": 41.9
   },
   {
    "carril": "video 23 · 16:30",
@@ -87,6 +87,12 @@ window.DATOS.e2e_v2 = {
    "carril": "video 23 · 16:30",
    "etapa": "espera de la instancia",
    "inicio_s": 28.9,
+   "fin_s": 41.9
+  },
+  {
+   "carril": "video 23 · 16:30",
+   "etapa": "cola de descarga",
+   "inicio_s": 41.9,
    "fin_s": 55.0
   },
   {
@@ -115,7 +121,7 @@ window.DATOS.e2e_v2 = {
   },
   {
    "carril": "video 24 · 17:00",
-   "etapa": "espera de la instancia",
+   "etapa": "cola de descarga",
    "inicio_s": 43.8,
    "fin_s": 70.8
   },

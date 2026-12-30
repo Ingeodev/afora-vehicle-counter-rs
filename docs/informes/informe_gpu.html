@@ -355,7 +355,7 @@ Ramas <code>cuda</code> (secciones 1 a 12) y <code>refactor_crates</code> (13 a 
 </ol>
 <figure>
   <div id="g17"></div>
-  <figcaption>Figura 17. La misma prueba de la figura 16 con la imagen y el motor ya guardado en R2. La instancia procesa a los 43 s de pedirla.</figcaption>
+  <figcaption>Figura 17. La misma prueba de la figura 16 con la imagen y el motor ya guardado en R2. La instancia procesa a los 43 s de pedirla. En gris liso, el video espera a que arranque la instancia; en gris rayado, a que termine la descarga del anterior.</figcaption>
 </figure>
 <table id="t17">
   <tr><th>Video</th><th class="n">Subida local → R2</th><th class="n">Descarga R2 → instancia</th><th class="n">Procesamiento</th><th class="n">aftrk → R2</th></tr>
@@ -373,6 +373,7 @@ Ramas <code>cuda</code> (secciones 1 a 12) y <code>refactor_crates</code> (13 a 
 <ul>
   <li><b>La preparación pasó de 17,5 min a 43 s.</b> Ya no hay entorno que instalar, código que subir ni binario que compilar, y el motor de TensorRT de la 3090 se descarga de R2 en 1 s (22 MB) en lugar de construirse en 6,3 min. Solo se construye la primera vez de cada combinación de GPU y versión de TensorRT.</li>
   <li><b>Bajar la imagen:</b> 2,4 min la primera vez en el host (5,8 GB más el arranque) y 38 s cuando el host ya tenía las capas grandes de la corrida anterior. En un host nuevo hay que contar con 1,5 a 3 min, según su conexión.</li>
+  <li><b>Los videos no arrancan juntos, y no por la máquina:</b> la instancia queda lista una sola vez, a los 42 s, pero baja los videos de uno en uno (unos 13 s cada uno a ~30 MB/s por conexión). El 23 espera la descarga del 22 y el 24 la de los dos anteriores, así que empiezan a procesarse a los 55, 68 y 88 s. Con las descargas en paralelo (el host tiene ~99 MB/s) los tres empezarían hacia los 57 s y la prueba bajaría unos 30 s. En un aforo largo solo se gana ese arranque, porque después las descargas se solapan con el procesamiento. Queda pendiente en el plan.</li>
   <li><b>El procesamiento no cambia:</b> unos 159 s por video con los tres en paralelo, como en la sección 16. Hora y media de video quedó en R2 4,1 min después de empezar: <b>21x de punta a punta contando el arranque</b>, frente a 4,3x en la sección 16.</li>
   <li><b>Fallas que encontró la prueba, ya corregidas:</b> faltaba NVRTC en la imagen (el kernel del preprocesado se compila al arrancar), y ahora lo verifica la compilación local; Vast reinicia el contenedor si el arranque termina; y una oferta que ya no existía descartaba el host entero en lugar de solo la oferta.</li>
   <li><b>Proyección para 72 h</b> (144 archivos) en la 3090 con 4 videos a la vez: ~2,0 h de procesamiento (101,5 s/h, sección 14) más 1 a 3 min de arranque. La subida desde la máquina local (~37 min) va por delante y queda tapada. Total ~2,1 h por ~$0,83.</li>

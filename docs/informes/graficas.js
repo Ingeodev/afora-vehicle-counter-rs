@@ -243,7 +243,7 @@ const ETAPA_COLOR = {
   "espera de la instancia": "#d0d0d0", "espera del binario": "#d0d0d0",
   "crear y arrancar": "#5c5c5c", "preparar entorno": "#7a7a7a", "subir código": "#999999", "compilar": "#5c5c5c",
   "motor TensorRT": "#7a7a7a", "verificar y destruir": "#999999", "atasco del orquestador": "#e3a3a3",
-  "crear y bajar la imagen": "#5c5c5c", "autoprueba": "#999999", "motor TensorRT desde R2": "#7a7a7a",
+  "cola de descarga": "#d0d0d0", "crear y bajar la imagen": "#5c5c5c", "autoprueba": "#999999", "motor TensorRT desde R2": "#7a7a7a",
 };
 
 // Línea de tiempo: un carril por video y uno para la instancia; cada tramo es una barra
@@ -259,7 +259,9 @@ function lineaDeTiempo(div, tabla, clave = "e2e") {
     return {
       type: "bar", orientation: "h", name: etapa, showlegend: !inst,
       y: T.map(t => t.carril), base: T.map(t => t.inicio_s), x: T.map(t => t.fin_s - t.inicio_s),
-      marker: { color: ETAPA_COLOR[etapa] ?? "#8a8a8a", line: { color: "#fff", width: 1 } },
+      // La cola de descarga es una espera como la gris, pero con rayas para distinguir su causa.
+      marker: { color: ETAPA_COLOR[etapa] ?? "#8a8a8a", line: { color: "#fff", width: 1 },
+                pattern: etapa === "cola de descarga" ? { shape: "/", fgcolor: "#8a8a8a", size: 6 } : undefined },
       text: inst ? T.map(() => etapa) : undefined, textposition: "inside", insidetextanchor: "middle",
       textfont: { color: "#fff", size: 10 },
       hovertemplate: `${etapa}<br>%{base:.0f} s → %{customdata:.0f} s (%{x:.0f} s)<extra>%{y}</extra>`,
@@ -270,10 +272,10 @@ function lineaDeTiempo(div, tabla, clave = "e2e") {
   layout.title = { text: `Prueba de punta a punta "${E.carpeta}": ${E.resumen.videos} videos de 30 min`, font: { size: 13 }, x: 0 };
   layout.barmode = "overlay"; layout.bargap = 0.3;
   layout.showlegend = true; layout.legend = { orientation: "h", y: 1.0, yanchor: "bottom", x: 0 };
-  layout.margin.t = 70; layout.margin.l = 130;
+  layout.margin.t = 95; layout.margin.l = 130;  // la leyenda ocupa dos filas en pantallas angostas
   layout.xaxis.title = { text: "segundos desde el inicio de la prueba" }; layout.xaxis.rangemode = "tozero";
   layout.yaxis = { autorange: "reversed", categoryorder: "array", categoryarray: carriles };
-  document.getElementById(div).style.height = `${150 + 46 * carriles.length}px`;
+  document.getElementById(div).style.height = `${175 + 46 * carriles.length}px`;
   Plotly.newPlot(div, traces, layout, CONFIG);
   const f = v => v == null ? "—" : `${v} s`;
   for (const [v, r] of Object.entries(E.resumen.por_video)) {
