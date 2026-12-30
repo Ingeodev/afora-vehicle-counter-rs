@@ -45,7 +45,7 @@
 
 <h1>Optimización del procesamiento en GPU de afora_vc</h1>
 <p class="meta">Informe de investigación: RTX 3090 frente a NVIDIA L4 y elección de la máquina principal para 72 horas de video.<br>
-Ramas <code>cuda</code> (secciones 1 a 12) y <code>refactor_crates</code> (13 a 16) · actualizado el 29 de diciembre de 2026 · versión PDF anterior en el commit 1ccb115.</p>
+Ramas <code>cuda</code> (secciones 1 a 12) y <code>refactor_crates</code> (13 a 17) · actualizado el 29 de diciembre de 2026 · versión PDF anterior en el commit 1ccb115.</p>
 
 <h2>Resumen</h2>
 <p>Partimos de 1,5x (1,5 segundos de video por cada segundo de proceso) y llegamos a <b>19,9x en la RTX 3090</b> y <b>19,8x en la L4</b>. Las dos máquinas tardarían lo mismo, unas <b>3,6 horas</b>, en procesar 72 horas de video en 144 archivos de 30 minutos. Con los precios medidos en Vast.ai, la 3090 cuesta <b>$1,07</b> y la L4 <b>$1,27</b>.</p>
@@ -344,6 +344,40 @@ Ramas <code>cuda</code> (secciones 1 a 12) y <code>refactor_crates</code> (13 a 
   <li><b>Proyección para 72 h</b> (144 archivos), con esa imagen: la subida total (~37 min, sección de R2) y las descargas (~13 s por archivo) quedan tapadas por el procesamiento, que con 4 videos a la vez lleva ~2,0-2,3 h. Con 2-3 min de arranque, el total sería de unas 2,1-2,4 h por $0,85-1,00.</li>
 </ul>
 
+<h2>17. Arranque con imagen Docker y control por R2</h2>
+<p>Los mismos tres videos de la sección 16, en la misma RTX 3090 (host 3497, $0,402/h), pero la instancia ya no se prepara: arranca la imagen <code>ingeodev/afora-vc</code> (privada, 5,8 GB) y se controla solo a través de R2, sin SSH. Orquestador: <code>scripts/e2e/aforo_v2.sh</code>; arranque en la instancia: <code>scripts/e2e/arranque.sh</code> (ENTRYPOINT de <code>docker/Dockerfile</code>).</p>
+<ol>
+  <li><b>Imagen en dos etapas.</b> Se compila en <code>ubuntu:24.04</code> y se ejecuta sobre <code>nvidia/cuda:12.6.3-base-ubuntu24.04</code> con solo lo que el binario necesita: cuBLAS, cuFFT, cuDNN 9, NVRTC, TensorRT 10.9 fijado (el que pide ONNX Runtime 1.22) y las bibliotecas de FFmpeg. Sin el recurso del builder de TensorRT para Windows (1,9 GB) pesa 5,8 GB en lugar de 7,7 GB. Las capas van de lo que menos cambia a lo que más: una versión nueva del binario sube solo unas decenas de MB.</li>
+  <li><b>Una sola variable de arranque.</b> La instancia recibe <code>AFORA_ARRANQUE</code>, una URL firmada de un archivo en R2 con el resto de URLs firmadas: manifiesto de videos (lectura), eventos (escritura) y motor de TensorRT (lectura y escritura). Las claves de R2 no salen de la máquina local; Vast solo recibe un token de Docker Hub de solo lectura para bajar la imagen.</li>
+  <li><b>Autoprueba</b> al arrancar: GPU visible y su capacidad de cómputo, bibliotecas resueltas (incluida NVRTC) y disco libre.</li>
+  <li><b>Motor de TensorRT por huella.</b> Se guarda en <code>motores/trt&lt;versión&gt;/&lt;GPU&gt;_cc&lt;capacidad&gt;/&lt;config&gt;.tar</code>. Si existe se descarga; si no, la instancia lo construye con un clip sintético mientras ya descarga videos, y lo sube solo si su GPU coincide con la huella esperada. Así una 3090 y una 4090, o dos versiones de TensorRT, nunca comparten un motor.</li>
+  <li><b>Vigilancia sin SSH.</b> La instancia sube sus eventos a R2 cada 5 s, que hacen de latido. El orquestador la da por perdida si no hay autoprueba en 15 min, si pasan 2 min sin latido, si el contenedor termina o si reporta un error. En ese caso la destruye, descarta el host y prueba otra oferta (hasta 3). Un error de la imagen (biblioteca faltante, motor que no se construye) no se reintenta en otro host, porque fallaría igual. Las corridas se pueden reanudar: no se sube ni se procesa lo que ya está en R2.</li>
+</ol>
+<figure>
+  <div id="g17"></div>
+  <figcaption>Figura 17. La misma prueba de la figura 16 con la imagen y el motor ya guardado en R2. La instancia procesa a los 43 s de pedirla.</figcaption>
+</figure>
+<table id="t17">
+  <tr><th>Video</th><th class="n">Subida local → R2</th><th class="n">Descarga R2 → instancia</th><th class="n">Procesamiento</th><th class="n">aftrk → R2</th></tr>
+</table>
+<table>
+  <tr><th>Tramo</th><th class="n">Sección 16 (SSH y compilación)</th><th class="n">Imagen, motor por construir</th><th class="n">Imagen, motor en R2</th></tr>
+  <tr><td>Pedir la instancia → lista para procesar</td><td class="n">17,5 min</td><td class="n">8,7 min</td><td class="n">0,7 min</td></tr>
+  <tr><td>&nbsp;&nbsp;crear, bajar la imagen y autoprueba</td><td class="n">10,5 min</td><td class="n">2,4 min</td><td class="n">0,6 min</td></tr>
+  <tr><td>&nbsp;&nbsp;motor de TensorRT</td><td class="n">6,5 min</td><td class="n">6,3 min</td><td class="n">1 s</td></tr>
+  <tr><td>Procesar los 3 videos y subir los aftrk</td><td class="n">3,4 min</td><td class="n">2,8 min</td><td class="n">3,4 min</td></tr>
+  <tr><td><b>Total, de la primera subida a los 3 aftrk en R2</b></td><td class="n"><b>20,9 min</b></td><td class="n"><b>11,5 min</b></td><td class="n"><b>4,1 min</b></td></tr>
+  <tr><td>Costo de la instancia</td><td class="n">~$0,14</td><td class="n">~$0,08</td><td class="n">~$0,03</td></tr>
+</table>
+<p class="note">Carpetas: <code>menispermceo-1950</code> (motor por construir) y <code>gasolina-2009</code> (motor en R2). En la primera se perdieron los eventos de la instancia: al terminar, el contenedor salió, Vast lo reinició y el reinicio los sobrescribió. Sus tramos salen de los eventos locales y de las fechas de los objetos en R2. Ya corregido: el arranque se queda en espera al terminar hasta que el orquestador destruye la instancia. Relojes sin corrección (ambos van por NTP). Resumen: <code>docs/informes/datos/e2e_v2.js</code>.</p>
+<ul>
+  <li><b>La preparación pasó de 17,5 min a 43 s.</b> Ya no hay entorno que instalar, código que subir ni binario que compilar, y el motor de TensorRT de la 3090 se descarga de R2 en 1 s (22 MB) en lugar de construirse en 6,3 min. Solo se construye la primera vez de cada combinación de GPU y versión de TensorRT.</li>
+  <li><b>Bajar la imagen:</b> 2,4 min la primera vez en el host (5,8 GB más el arranque) y 38 s cuando el host ya tenía las capas grandes de la corrida anterior. En un host nuevo hay que contar con 1,5 a 3 min, según su conexión.</li>
+  <li><b>El procesamiento no cambia:</b> unos 159 s por video con los tres en paralelo, como en la sección 16. Hora y media de video quedó en R2 4,1 min después de empezar: <b>21x de punta a punta contando el arranque</b>, frente a 4,3x en la sección 16.</li>
+  <li><b>Fallas que encontró la prueba, ya corregidas:</b> faltaba NVRTC en la imagen (el kernel del preprocesado se compila al arrancar), y ahora lo verifica la compilación local; Vast reinicia el contenedor si el arranque termina; y una oferta que ya no existía descartaba el host entero en lugar de solo la oferta.</li>
+  <li><b>Proyección para 72 h</b> (144 archivos) en la 3090 con 4 videos a la vez: ~2,0 h de procesamiento (101,5 s/h, sección 14) más 1 a 3 min de arranque. La subida desde la máquina local (~37 min) va por delante y queda tapada. Total ~2,1 h por ~$0,83.</li>
+</ul>
+
 <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
 <script src="datos/cribado.js"></script>
 <script src="datos/superficie.js"></script>
@@ -355,9 +389,10 @@ Ramas <code>cuda</code> (secciones 1 a 12) y <code>refactor_crates</code> (13 a 
 <script src="datos/hilos.js"></script>
 <script src="datos/maquinas.js"></script>
 <script src="datos/e2e.js"></script>
+<script src="datos/e2e_v2.js"></script>
 <script src="graficas.js"></script>
 <script>
-  // Secciones 13 a 15, en su propio bloque: no dependen de las anteriores.
+  // Secciones 13 a 17, en su propio bloque: no dependen de las anteriores.
   barrasBarrido("g13", "t13", [
     ["gpu_preprocess", "base", "2 videos, CPU (base)", "cpu"],
     ["gpu_preprocess", "base_n4", "4 videos, CPU", "cpu"],
@@ -378,6 +413,7 @@ Ramas <code>cuda</code> (secciones 1 a 12) y <code>refactor_crates</code> (13 a 
   ], "Preprocesado en GPU, hilos y TensorRT, RTX 3090 de referencia");
   mapaMaquinas("g15", "t15");
   lineaDeTiempo("g16", "t16");
+  lineaDeTiempo("g17", "t17", "e2e_v2");
 </script>
 <script>
   cribado("cr_graficas", "cr_tabla", "cribado");

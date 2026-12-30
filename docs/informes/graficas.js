@@ -243,12 +243,13 @@ const ETAPA_COLOR = {
   "espera de la instancia": "#d0d0d0", "espera del binario": "#d0d0d0",
   "crear y arrancar": "#5c5c5c", "preparar entorno": "#7a7a7a", "subir código": "#999999", "compilar": "#5c5c5c",
   "motor TensorRT": "#7a7a7a", "verificar y destruir": "#999999", "atasco del orquestador": "#e3a3a3",
+  "crear y bajar la imagen": "#5c5c5c", "autoprueba": "#999999", "motor TensorRT desde R2": "#7a7a7a",
 };
 
 // Línea de tiempo: un carril por video y uno para la instancia; cada tramo es una barra
 // que empieza en su segundo de inicio. Las etapas de la instancia llevan su nombre dentro.
-function lineaDeTiempo(div, tabla) {
-  const E = window.DATOS?.e2e;
+function lineaDeTiempo(div, tabla, clave = "e2e") {
+  const E = window.DATOS?.[clave];
   if (!E) return;
   const carriles = ["instancia", ...[...new Set(E.tramos.map(t => t.carril))].filter(c => c !== "instancia")];
   const etapas = [...new Set(E.tramos.map(t => t.etapa))];

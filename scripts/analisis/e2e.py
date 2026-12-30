@@ -1,6 +1,8 @@
 """Resume una prueba de punta a punta (scripts/e2e/aforo_r2.sh) en tramos para la línea de tiempo.
 
-uso: python3 e2e.py bench/e2e/<carpeta> docs/informes/datos/e2e.js
+Sirve para las dos versiones: aforo_r2.sh (SSH, compilación en la instancia) y aforo_v2.sh
+(imagen Docker; eventos arranque, autoprueba_ok, motor_descargado o motor_construido).
+uso: python3 e2e.py bench/e2e/<carpeta> docs/informes/datos/e2e.js [CLAVE]   (CLAVE por defecto: e2e)
 
 Une los eventos locales y los de la instancia (corrigiendo la diferencia de reloj de
 reloj.json), y escribe window.DATOS.e2e = {carpeta, maquina, tramos, resumen}: cada tramo es
@@ -14,7 +16,11 @@ from pathlib import Path
 
 INSTANCIA = [("crear_inicio", "lista", "crear y arrancar"), ("lista", "preparacion_fin", "preparar entorno"),
              ("preparacion_fin", "codigo_fin", "subir código"), ("codigo_fin", "compilacion_fin", "compilar"),
-             ("compilacion_fin", "calentamiento_fin", "motor TensorRT")]
+             ("compilacion_fin", "calentamiento_fin", "motor TensorRT"),
+             # aforo_v2.sh
+             ("crear_inicio", "arranque", "crear y bajar la imagen"), ("arranque", "autoprueba_ok", "autoprueba"),
+             ("motor_construccion_inicio", "motor_construido", "motor TensorRT"),
+             ("trabajador_inicio", "motor_descargado", "motor TensorRT desde R2")]
 VIDEO = [("subida_inicio", "subida_fin", "subida local → R2"), ("subida_fin", "encolado", "espera de la instancia"),
          ("descarga_inicio", "descarga_fin", "descarga R2 → instancia"), ("descarga_fin", "proceso_inicio", "espera del binario"),
          ("proceso_inicio", "proceso_fin", "procesamiento"), ("aftrk_subida_inicio", "aftrk_subida_fin", "aftrk → R2")]
@@ -22,7 +28,8 @@ VIDEO = [("subida_inicio", "subida_fin", "subida local → R2"), ("subida_fin", 
 
 def leer(path, offset=0.0):
     with open(path) as f:
-        return [(float(r["t_epoch"]) - offset, r["actor"], r["video"], r["evento"]) for r in csv.DictReader(f)]
+        # "autoprueba_ok:GPU:cc..." -> "autoprueba_ok": el detalle va tras los dos puntos.
+        return [(float(r["t_epoch"]) - offset, r["actor"], r["video"], r["evento"].split(":")[0]) for r in csv.DictReader(f)]
 
 
 def carril(video):
@@ -57,6 +64,9 @@ def resumir(carpeta):
         for a, b, etapa in VIDEO:
             if (v, a) in t and (v, b) in t and t[v, b] - t[v, a] >= 0.5:
                 tramos.append({"carril": carril(v), "etapa": etapa, "inicio_s": round(t[v, a], 1), "fin_s": round(t[v, b], 1)})
+        # aforo_v2.sh no encola: el video espera desde que termina de subir hasta que la instancia lo pide.
+        if (v, "encolado") not in t and (v, "subida_fin") in t and (v, "descarga_inicio") in t and t[v, "descarga_inicio"] - t[v, "subida_fin"] >= 0.5:
+            tramos.append({"carril": carril(v), "etapa": "espera de la instancia", "inicio_s": round(t[v, "subida_fin"], 1), "fin_s": round(t[v, "descarga_inicio"], 1)})
     if ("-", "trabajador_terminado") in t and ("-", "instancia_destruida") in t:
         tramos.append({"carril": "instancia", "etapa": "verificar y destruir",
                        "inicio_s": round(t["-", "trabajador_terminado"], 1), "fin_s": round(t["-", "instancia_destruida"], 1)})
@@ -68,7 +78,7 @@ def resumir(carpeta):
         "primer_aftrk_s": round(min((t[v, "aftrk_subida_fin"] for v in videos if (v, "aftrk_subida_fin") in t), default=0), 1),
         "ultimo_aftrk_s": round(ultimo_aftrk, 1) if ultimo_aftrk else None,
         "total_s": round(t.get(("-", "instancia_destruida"), ultimo_aftrk or 0), 1),
-        "instancia_lista_para_procesar_s": round(t.get(("-", "calentamiento_fin"), 0), 1),
+        "instancia_lista_para_procesar_s": round(next((t["-", e] for e in ("calentamiento_fin", "motor_descargado", "motor_construido") if ("-", e) in t), 0), 1),
         "por_video": {v: {"subida_s": dur(v, "subida_inicio", "subida_fin"), "descarga_s": dur(v, "descarga_inicio", "descarga_fin"),
                           "proceso_s": dur(v, "proceso_inicio", "proceso_fin"), "aftrk_s": dur(v, "aftrk_subida_inicio", "aftrk_subida_fin")}
                       for v in videos},
@@ -80,6 +90,7 @@ def resumir(carpeta):
 
 if __name__ == "__main__":
     datos = resumir(sys.argv[1])
-    Path(sys.argv[2]).write_text("window.DATOS = window.DATOS || {};\nwindow.DATOS.e2e = "
+    clave = sys.argv[3] if len(sys.argv) > 3 else "e2e"
+    Path(sys.argv[2]).write_text(f"window.DATOS = window.DATOS || {{}};\nwindow.DATOS.{clave} = "
                                  + json.dumps(datos, ensure_ascii=False, indent=1) + ";\n")
     print(json.dumps(datos["resumen"], ensure_ascii=False, indent=1))
